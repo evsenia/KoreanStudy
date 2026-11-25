@@ -1,0 +1,219 @@
+
+/* ========================================
+   АВТОРИЗАЦИЯ
+======================================== */
+
+.auth-card [hidden] {
+    display: none !important;
+}
+
+.auth-description {
+    margin-bottom: 20px;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+
+/* КНОПКА GOOGLE */
+
+.google-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    gap: 12px;
+
+    width: 100%;
+    min-height: 52px;
+
+    padding: 14px 18px;
+
+    background: var(--surface);
+    color: var(--text);
+
+    border: 1px solid var(--border);
+    border-radius: 13px;
+
+    font-weight: 600;
+    font-size: 15px;
+}
+
+.google-button:not(:disabled):hover {
+    background: var(--background);
+    border-color: var(--accent);
+}
+
+.google-button:disabled {
+    opacity: 0.5;
+}
+
+
+/* РАЗДЕЛИТЕЛЬ */
+
+.auth-divider {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+
+    margin: 22px 0;
+
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.auth-divider span {
+    height: 1px;
+    background: var(--border);
+    flex: 1;
+}
+
+
+/* ПОЛЯ ВВОДА */
+
+.auth-card input[type="email"],
+.auth-card input[type="password"] {
+
+    width: 100%;
+    min-height: 48px;
+
+    padding: 12px 15px;
+    margin-bottom: 18px;
+
+    color: var(--text);
+    background: var(--surface);
+
+    border: 1px solid var(--border);
+    border-radius: 12px;
+
+    font-size: 16px;
+}
+
+
+/* ИНФОРМАЦИЯ ОБ АККАУНТЕ */
+
+.account-info {
+    display: flex;
+    align-items: center;
+
+    gap: 15px;
+
+    padding: 16px;
+
+    background: var(--light-green);
+    border-radius: 16px;
+}
+
+.account-icon {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+
+    width: 52px;
+    height: 52px;
+
+    flex-shrink: 0;
+
+    background: var(--primary);
+    color: white;
+
+    border-radius: 50%;
+
+    font-size: 25px;
+    font-weight: 700;
+}
+
+.account-details {
+    display: flex;
+    flex-direction: column;
+
+    min-width: 0;
+
+    gap: 5px;
+
+    overflow-wrap: anywhere;
+}
+
+.account-details strong {
+    color: var(--text);
+    font-size: 16px;
+}
+
+.account-details span {
+    color: var(--primary);
+    font-size: 13px;
+}
+
+
+/* СТАТУС ПОДКЛЮЧЕНИЯ */
+
+.sync-status {
+    display: flex;
+    align-items: center;
+
+    gap: 9px;
+
+    margin: 18px 0;
+
+    color: var(--primary);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.sync-dot {
+    width: 9px;
+    height: 9px;
+
+    flex-shrink: 0;
+
+    background: var(--accent);
+    border-radius: 50%;
+}
+
+
+/* СООБЩЕНИЯ */
+
+.auth-note {
+    margin-top: 18px !important;
+
+    color: var(--muted);
+    font-size: 13px;
+
+    line-height: 1.6;
+}
+
+.auth-message {
+    margin-top: 14px;
+
+    color: var(--primary);
+    font-size: 13px;
+
+    overflow-wrap: anywhere;
+}
+
+.auth-message:empty {
+    display: none;
+}
+
+.auth-message.auth-error {
+    color: var(--danger);
+}
+
+
+/* МОБИЛЬНАЯ АДАПТАЦИЯ */
+
+@media (max-width: 600px) {
+
+    .account-info {
+        padding: 12px;
+        gap: 12px;
+    }
+
+    .account-icon {
+        width: 44px;
+        height: 44px;
+    }
+
+    .google-button {
+        font-size: 14px;
+    }
+}
