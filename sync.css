@@ -217,3 +217,162 @@
         font-size: 14px;
     }
 }
+
+/* ========================================
+   ПЕРЕНОС ЛОКАЛЬНЫХ СЛОВАРЕЙ
+======================================== */
+
+.migration-card {
+    border-color: var(--accent);
+}
+
+.migration-statistics {
+
+    display: grid;
+
+    grid-template-columns: repeat(2, 1fr);
+
+    gap: 12px;
+
+    margin: 20px 0;
+}
+
+.migration-statistics > div {
+
+    display: flex;
+
+    flex-direction: column;
+
+    align-items: center;
+
+    gap: 4px;
+
+    padding: 18px 10px;
+
+    background: var(--light-green);
+
+    border-radius: 14px;
+}
+
+.migration-statistics strong {
+
+    color: var(--primary);
+
+    font-size: 30px;
+}
+
+.migration-statistics span {
+
+    color: var(--muted);
+
+    font-size: 13px;
+}
+
+#import-guest-button {
+
+    margin-top: 20px;
+}
+
+/* ========================================
+   ОБЛАЧНАЯ СИНХРОНИЗАЦИЯ
+======================================== */
+
+.sync-information {
+
+    margin: 22px 0;
+
+    padding: 18px;
+
+    background: var(--background);
+
+    border: 1px solid var(--border);
+
+    border-radius: 16px;
+}
+
+.sync-information h3 {
+
+    margin-bottom: 16px;
+
+    color: var(--text);
+
+    font-size: 16px;
+}
+
+.cloud-statistics {
+
+    display: grid;
+
+    grid-template-columns: repeat(2, 1fr);
+
+    gap: 12px;
+}
+
+.cloud-statistics > div {
+
+    display: flex;
+
+    flex-direction: column;
+
+    align-items: center;
+
+    justify-content: center;
+
+    gap: 6px;
+
+    padding: 18px 10px;
+
+    background: var(--light-green);
+
+    border-radius: 13px;
+}
+
+.cloud-statistics strong {
+
+    color: var(--primary);
+
+    font-size: 30px;
+
+    font-weight: 700;
+}
+
+.cloud-statistics span {
+
+    color: var(--muted);
+
+    font-size: 13px;
+}
+
+#last-sync {
+
+    display: block;
+
+    margin-top: 6px;
+
+    color: var(--text);
+
+    font-weight: 500;
+}
+
+#sync-now {
+
+    margin-top: 18px;
+}
+
+#sync-message {
+
+    line-height: 1.6;
+}
+
+@media (max-width: 600px) {
+
+    .sync-information {
+
+        padding: 12px;
+    }
+
+    .cloud-statistics strong {
+
+        font-size: 26px;
+    }
+}
