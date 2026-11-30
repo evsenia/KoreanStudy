@@ -648,3 +648,69 @@ document.addEventListener(
 
     initSyncInterface
 );
+
+// ========================================
+// ИСТОРИЯ ТРЕНИРОВОК: ПРОБНАЯ ОТПРАВКА
+// Не меняет словари и локальные счётчики.
+// ========================================
+
+async function uploadTrainingAnswers() {
+    if (syncBusy || saving || trainingBusy || editorDirty ||
+        (trainingSession && !trainingSession.finished)) {
+        throw new Error("Завершите тренировку, редактирование или обмен.");
+    }
+    if (!navigator.onLine) throw new Error("Нет подключения к интернету.");
+    syncBusy = true;
+    const app = document.querySelector(".app");
+    const wasInert = app?.inert;
+    if (app) app.inert = true;
+    try {
+        const userId = await requireSyncUser();
+        const local = await getTrainingAnswers();
+        const cloud = await readCloudSnapshot(userId);
+        const parents = new Set(cloud.dictionaries.filter(d => !d.deleted_at).map(d => d.id));
+        const words = new Map(cloud.words.map(w => [w.id, w]));
+        const existing = new Map((await fetchCloudRows("training_answers", userId)).map(a => [a.id, a]));
+        const pending = [];
+        let alreadyPresent = 0;
+        let deferred = 0;
+        const same = (a, b) => a.word_id === b.word_id && a.mode === b.mode &&
+            a.is_correct === b.is_correct && Date.parse(a.answered_at) === Date.parse(b.answered_at);
+        for (const a of local) {
+            if (!a.id || !a.word_id || !["ko-ru", "ru-ko", "listening"].includes(a.mode) ||
+                typeof a.is_correct !== "boolean" || !Number.isFinite(Date.parse(a.answered_at))) {
+                throw new Error("Некорректная запись истории: " + a.id);
+            }
+            if (existing.has(a.id)) {
+                if (!same(a, existing.get(a.id))) throw new Error("Конфликт ID ответа: " + a.id);
+                alreadyPresent++;
+                continue;
+            }
+            const w = words.get(a.word_id);
+            if (!w || w.deleted_at || !parents.has(w.dictionary_id) ||
+                w.dictionary_id !== a.dictionary_id || w.korean !== a.korean || w.russian !== a.russian) {
+                deferred++;
+                continue;
+            }
+            pending.push({ user_id: userId, id: a.id, word_id: a.word_id,
+                mode: a.mode, is_correct: a.is_correct, answered_at: a.answered_at });
+        }
+        for (let i = 0; i < pending.length; i += 100) {
+            checkSyncAccount(userId);
+            const { error } = await supabaseClient.from("training_answers")
+                .upsert(pending.slice(i, i + 100), { onConflict: "user_id,id", ignoreDuplicates: true });
+            if (error) throw error;
+        }
+        const verified = new Map((await fetchCloudRows("training_answers", userId)).map(a => [a.id, a]));
+        checkSyncAccount(userId);
+        for (const a of pending) {
+            if (!verified.has(a.id) || !same(a, verified.get(a.id))) {
+                throw new Error("Не удалось подтвердить ответ в облаке: " + a.id);
+            }
+        }
+        return { local: local.length, verifiedNew: pending.length, alreadyPresent, deferred, cloudTotal: verified.size };
+    } finally {
+        syncBusy = false;
+        if (app && !storageSwitching) app.inert = wasInert;
+    }
+}
