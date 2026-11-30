@@ -566,45 +566,12 @@ async function checkAnswer(selectedIndex) {
 
     try {
 
-        const dictionary = await getDictionary(
-            session.dictionaryId
+        await recordTrainingAnswer(
+            session.dictionaryId,
+            word,
+            session.mode,
+            selected.correct
         );
-
-        if (!dictionary) {
-
-            throw new Error(
-                "Словарь больше не существует."
-            );
-        }
-
-        const savedWord = dictionary.words.find(
-            item => item.id === word.id
-        );
-
-        if (!savedWord) {
-
-            throw new Error(
-                "Слово больше не существует."
-            );
-        }
-
-        if (selected.correct) {
-
-            savedWord.correct =
-                (savedWord.correct || 0) + 1;
-
-            savedWord.streak =
-                (savedWord.streak || 0) + 1;
-
-        } else {
-
-            savedWord.incorrect =
-                (savedWord.incorrect || 0) + 1;
-
-            savedWord.streak = 0;
-        }
-
-        await saveDictionary(dictionary);
 
     } catch (error) {
 

@@ -4,10 +4,11 @@
 // ========================================
 
 const DB_NAME = "KoreanStudyDB";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORE_NAME = "dictionaries";
 const META_STORE = "metadata";
+const ANSWERS_STORE = "training_answers";
 
 const databaseConnections = new Map();
 
@@ -236,6 +237,12 @@ function openNamedDatabase(name) {
 
                         addDefaultDictionaries(store);
                     }
+                }
+
+                // Новое хранилище: существующие словари не изменяем.
+                if (!db.objectStoreNames.contains(ANSWERS_STORE)) {
+                    const answers = db.createObjectStore(ANSWERS_STORE, { keyPath: "id" });
+                    answers.createIndex("word_id", "word_id");
                 }
 
                 // Служебная информация аккаунта.
@@ -677,5 +684,72 @@ async function commitSyncSnapshot(userId, before, after, baseline, previousBasel
         tx.oncomplete = () => resolve();
         tx.onabort = () => reject(reason || tx.error || new Error("Запись прервана."));
         tx.onerror = () => reject(tx.error || new Error("Ошибка локальной записи."));
+    });
+}
+
+
+// ========================================
+// ЛОКАЛЬНАЯ ИСТОРИЯ ОТВЕТОВ
+// ========================================
+
+async function getTrainingAnswers() {
+    return databaseOperation("readonly", store => store.getAll(), null, ANSWERS_STORE);
+}
+
+async function recordTrainingAnswer(dictionaryId, word, mode, isCorrect) {
+    if (!["ko-ru", "ru-ko", "listening"].includes(mode) || typeof isCorrect !== "boolean") {
+        throw new Error("Некорректный ответ.");
+    }
+    await storageReady;
+    const databaseName = getActiveDatabaseName();
+    const db = await openDatabase();
+    if (storageSwitching || db.name !== databaseName) {
+        throw new Error("Активная база изменилась.");
+    }
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME, ANSWERS_STORE], "readwrite");
+        const dictionaries = tx.objectStore(STORE_NAME);
+        const answers = tx.objectStore(ANSWERS_STORE);
+        const request = dictionaries.get(dictionaryId);
+        let reason, answer;
+        function fail(message) {
+            reason = new Error(message);
+            tx.abort();
+        }
+        request.onsuccess = () => {
+            if (storageSwitching || getActiveDatabaseName() !== databaseName) {
+                return fail("Активная база изменилась.");
+            }
+            const dictionary = request.result;
+            const savedWord = dictionary?.words.find(w => w.id === word.id);
+            if (!savedWord) return fail("Слово или словарь больше не существует.");
+            if (savedWord.korean !== word.korean || savedWord.russian !== word.russian) {
+                return fail("Слово изменилось. Начните тренировку заново.");
+            }
+            const now = new Date().toISOString();
+            answer = {
+                id: createId(),
+                word_id: savedWord.id,
+                dictionary_id: dictionaryId,
+                korean: savedWord.korean,
+                russian: savedWord.russian,
+                mode,
+                is_correct: isCorrect,
+                answered_at: now
+            };
+            if (isCorrect) {
+                savedWord.correct = (savedWord.correct || 0) + 1;
+                savedWord.streak = (savedWord.streak || 0) + 1;
+            } else {
+                savedWord.incorrect = (savedWord.incorrect || 0) + 1;
+                savedWord.streak = 0;
+            }
+            dictionary.updatedAt = now;
+            dictionaries.put(dictionary);
+            answers.add(answer);
+        };
+        tx.oncomplete = () => resolve(answer);
+        tx.onabort = () => reject(reason || tx.error || new Error("Сохранение ответа прервано."));
+        tx.onerror = () => reject(tx.error || new Error("Ошибка сохранения ответа."));
     });
 }
