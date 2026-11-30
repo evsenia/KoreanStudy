@@ -623,3 +623,59 @@ async function importGuestDictionaries() {
         };
     });
 }
+
+
+// ========================================
+// КОНТРОЛЬНЫЙ СНИМОК СИНХРОНИЗАЦИИ
+// ========================================
+
+const SYNC_BASELINE_KEY = "syncBaselineV1";
+
+async function readSyncBaseline() {
+    if (!storageUserId || storageSwitching) {
+        throw new Error("Нет активного аккаунта.");
+    }
+    return databaseOperation("readonly", store =>
+        store.get(SYNC_BASELINE_KEY), null, META_STORE);
+}
+
+// Снимок и локальные изменения записываются одной транзакцией.
+// Если другая вкладка изменила данные, ничего не перезаписываем.
+async function commitSyncSnapshot(userId, before, after, baseline, previousBaseline) {
+    const db = await openDatabase();
+    if (storageSwitching || storageUserId !== userId) {
+        throw new Error("Аккаунт изменился.");
+    }
+    const canonical = items => JSON.stringify([...items].sort(
+        (a, b) => a.id.localeCompare(b.id)));
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME, META_STORE], "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        const metadata = tx.objectStore(META_STORE);
+        let reason;
+        const request = store.getAll();
+        const marker = metadata.get(SYNC_BASELINE_KEY);
+        let checked = 0;
+        function apply() {
+            if (++checked !== 2) return;
+            if (storageSwitching || storageUserId !== userId ||
+                canonical(request.result) !== canonical(before) ||
+                JSON.stringify(marker.result) !== JSON.stringify(previousBaseline)) {
+                reason = new Error("Локальные данные изменились в другой вкладке. Повторите синхронизацию.");
+                tx.abort();
+                return;
+            }
+            const ids = new Set(after.map(item => item.id));
+            for (const item of before) {
+                if (!ids.has(item.id)) store.delete(item.id);
+            }
+            for (const item of after) store.put(item);
+            metadata.put(baseline, SYNC_BASELINE_KEY);
+        }
+        request.onsuccess = apply;
+        marker.onsuccess = apply;
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(reason || tx.error || new Error("Запись прервана."));
+        tx.onerror = () => reject(tx.error || new Error("Ошибка локальной записи."));
+    });
+}

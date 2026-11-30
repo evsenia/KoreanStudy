@@ -1,0 +1,24 @@
+
+# Резервные копии проекта
+backup*.zip
+
+# Резервные копии словарей и статистики
+KoreanStudy-backup*.json
+
+# Системные файлы macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Настройки редактора
+.vscode/
+.idea/
+
+# Секретные данные
+.env
+.env.*
+!.env.example
+
+# Временные файлы
+*.tmp
+*.log

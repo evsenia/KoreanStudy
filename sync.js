@@ -108,302 +108,202 @@ async function fetchCloudRows(table, userId) {
 
 
 // ========================================
-// ОТПРАВКА НОВЫХ ЗАПИСЕЙ
+// ТРЁХСТОРОННЕЕ СРАВНЕНИЕ СЛОВАРЕЙ
 // ========================================
 
-async function insertCloudRows(
-    table,
-    rows,
-    userId
-) {
-
-    const batchSize = 200;
-
-    for (
-        let i = 0;
-        i < rows.length;
-        i += batchSize
-    ) {
-
-        checkSyncAccount(userId);
-
-        const batch = rows.slice(
-            i,
-            i + batchSize
-        );
-
-        const { error } =
-            await supabaseClient
-
-                .from(table)
-
-                .upsert(batch, {
-
-                    onConflict: "user_id,id",
-
-                    ignoreDuplicates: true
-                });
-
-        if (error) {
-            throw error;
-        }
-    }
+// Сравниваем только содержимое: тренировки не являются правкой словаря.
+function syncContent(row, table) {
+    if (!row || row.deleted_at) return null;
+    return table === "dictionaries"
+        ? { id: row.id, name: row.name }
+        : { id: row.id, dictionary_id: row.dictionary_id,
+            korean: row.korean, russian: row.russian };
 }
 
+function syncEqual(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+}
 
-// ========================================
-// ЗАГРУЗКА ЛОКАЛЬНЫХ СЛОВАРЕЙ В ОБЛАКО
-// ========================================
-
-async function uploadLocalDictionaries(userId) {
-
-    const localDictionaries =
-        await getDictionaries();
-
-    const cloudDictionaries =
-        await fetchCloudRows(
-            "dictionaries",
-            userId
-        );
-
-    const cloudWords =
-        await fetchCloudRows(
-            "words",
-            userId
-        );
-
-    const dictionaryMap = new Map(
-
-        cloudDictionaries.map(
-            dictionary => [
-                dictionary.id,
-                dictionary
-            ]
-        )
-    );
-
-    const wordMap = new Map(
-
-        cloudWords.map(
-            word => [word.id, word]
-        )
-    );
-
-    const newDictionaries = [];
-    const newWords = [];
-
-    let skipped = 0;
-
-    for (const dictionary of localDictionaries) {
-
-        const existing =
-            dictionaryMap.get(dictionary.id);
-
-        // Не восстанавливаем удалённые
-        // облачные словари.
-
-        if (existing?.deleted_at) {
-
-            skipped++;
-            continue;
-        }
-
-        if (!existing) {
-
-            newDictionaries.push({
-
-                user_id: userId,
-
-                id: dictionary.id,
-                name: dictionary.name,
-
-                created_at:
-                    dictionary.createdAt ||
-                    new Date().toISOString(),
-
-                updated_at:
-                    dictionary.updatedAt ||
-                    new Date().toISOString()
-            });
-        }
-
-        for (const word of dictionary.words) {
-
-            // Существующие слова не перезаписываем.
-            // Это защищает накопленную статистику.
-
-            if (wordMap.has(word.id)) {
-                continue;
-            }
-
-            newWords.push({
-
-                user_id: userId,
-
-                id: word.id,
-
-                dictionary_id: dictionary.id,
-
-                korean: word.korean,
-                russian: word.russian,
-
-                initial_correct:
-                    word.correct || 0,
-
-                initial_incorrect:
-                    word.incorrect || 0,
-
-                initial_streak:
-                    word.streak || 0
-            });
-        }
-    }
-
-    // Сначала словари, затем слова,
-    // поскольку таблицы связаны внешним ключом.
-
-    await insertCloudRows(
-
-        "dictionaries",
-        newDictionaries,
-        userId
-    );
-
-    await insertCloudRows(
-
-        "words",
-        newWords,
-        userId
-    );
-
+function syncLocalRows(items, userId) {
     return {
-
-        dictionaries: newDictionaries.length,
-
-        words: newWords.length,
-
-        skipped
+        dictionaries: items.map(d => ({ user_id: userId, id: d.id,
+            name: d.name, created_at: d.createdAt || new Date().toISOString() })),
+        words: items.flatMap(d => d.words.map(w => ({ user_id: userId,
+            id: w.id, dictionary_id: d.id, korean: w.korean, russian: w.russian,
+            initial_correct: w.correct || 0, initial_incorrect: w.incorrect || 0,
+            initial_streak: w.streak || 0 })))
     };
 }
 
+function syncBaselineFrom(cloud) {
+    const result = {};
+    for (const table of ["dictionaries", "words"]) {
+        result[table] = cloud[table].filter(row => !row.deleted_at)
+            .map(row => syncContent(row, table));
+    }
+    // Слова удалённого словаря логически тоже удалены.
+    const ids = new Set(result.dictionaries.map(d => d.id));
+    result.words = result.words.filter(w => ids.has(w.dictionary_id));
+    return result;
+}
 
-// ========================================
-// ПОЛУЧЕНИЕ СЛОВАРЕЙ ИЗ ОБЛАКА
-// ========================================
-
-async function downloadCloudDictionaries(userId) {
-
-    const cloudDictionaries =
-        await fetchCloudRows(
-            "dictionaries",
-            userId
-        );
-
-    const cloudWords =
-        await fetchCloudRows(
-            "words",
-            userId
-        );
-
-    const activeDictionaries =
-        cloudDictionaries.filter(
-            dictionary => !dictionary.deleted_at
-        );
-
-    const activeWords =
-        cloudWords.filter(
-            word => !word.deleted_at
-        );
-
-    let addedDictionaries = 0;
-    let addedWords = 0;
-
-    for (const cloudDictionary of activeDictionaries) {
-
-        checkSyncAccount(userId);
-
-        const localDictionary =
-            await getDictionary(
-                cloudDictionary.id
-            );
-
-        const dictionaryWords =
-            activeWords.filter(
-
-                word =>
-                    word.dictionary_id ===
-                    cloudDictionary.id
-            );
-
-        const dictionary = localDictionary || {
-
-            id: cloudDictionary.id,
-
-            name: cloudDictionary.name,
-
-            createdAt: cloudDictionary.created_at,
-
-            updatedAt: cloudDictionary.updated_at,
-
-            words: []
-        };
-
-        const existingIds = new Set(
-
-            dictionary.words.map(
-                word => word.id
-            )
-        );
-
-        let changed = !localDictionary;
-
-        for (const cloudWord of dictionaryWords) {
-
-            if (existingIds.has(cloudWord.id)) {
+function makeSyncPlan(local, cloud, baseline) {
+    const plan = { dictionaries: [], words: [] };
+    const conflicts = [];
+    const targets = { dictionaries: new Map(), words: new Map() };
+    const cloudParents = new Map(cloud.dictionaries.map(d => [d.id, d]));
+    for (const table of ["dictionaries", "words"]) {
+        const lm = new Map(local[table].map(r => [r.id, r]));
+        const rm = new Map(cloud[table].map(r => [r.id, r]));
+        const bm = new Map((baseline?.[table] || []).map(r => [r.id, r]));
+        const ids = new Set([...lm.keys(), ...rm.keys(), ...bm.keys()]);
+        for (const id of ids) {
+            const l = lm.get(id), r = rm.get(id), b = bm.get(id) || null;
+            const lc = syncContent(l, table);
+            const rc = table === "words" && r && cloudParents.get(r.dictionary_id)?.deleted_at
+                ? null : syncContent(r, table);
+            let target;
+            // Отсутствие записи на новом устройстве не является удалением.
+            if (!b) {
+                if (r && !rc) {
+                    if (lc) conflicts.push(`${table}: ${id} — запись уже удалена в облаке`);
+                    target = null;
+                } else if (lc && rc && !syncEqual(lc, rc)) {
+                    conflicts.push(`${table}: ${id} — разные данные до первого обмена`);
+                    target = rc;
+                } else target = lc || rc;
+            } else if (syncEqual(lc, rc)) {
+                target = lc;
+            } else if (syncEqual(lc, b)) {
+                target = rc;
+            } else if (syncEqual(rc, b)) {
+                target = lc;
+            } else {
+                conflicts.push(`${table}: ${id} — изменено на двух устройствах`);
+                target = rc;
+            }
+            if (table === "words") {
+                const parentId = (l || r || b)?.dictionary_id;
+                if (!targets.dictionaries.get(parentId)) {
+                    // Не теряем новые/изменённые слова при удалении родителя.
+                    if ((lc && !syncEqual(lc, b)) || (rc && !syncEqual(rc, b))) {
+                        conflicts.push(`Словарь ${parentId}: удаление конфликтует с изменением слов`);
+                    }
+                    target = null;
+                }
+            }
+            targets[table].set(id, target);
+            // Удаление словаря скрывает все его слова, без массового удаления строк.
+            if (table === "words" && !targets.dictionaries.get((l || r || b)?.dictionary_id)) continue;
+            if (syncEqual(target, rc)) continue;
+            if (target && r?.deleted_at) {
+                conflicts.push(`${table}: ${id} — восстановление удалённой записи запрещено`);
                 continue;
             }
-
-            dictionary.words.push({
-
-                id: cloudWord.id,
-
-                korean: cloudWord.korean,
-                russian: cloudWord.russian,
-
-                correct:
-                    cloudWord.initial_correct || 0,
-
-                incorrect:
-                    cloudWord.initial_incorrect || 0,
-
-                streak:
-                    cloudWord.initial_streak || 0
-            });
-
-            existingIds.add(cloudWord.id);
-
-            addedWords++;
-            changed = true;
-        }
-
-        if (changed) {
-
-            checkSyncAccount(userId);
-
-            await saveDictionary(dictionary);
-        }
-
-        if (!localDictionary) {
-            addedDictionaries++;
+            if (!target && r && rc) plan[table].push({ type: "delete", old: r });
+            else if (target && !r) plan[table].push({ type: "insert", row: l });
+            else if (target && r) plan[table].push({ type: "update", old: r, row: l });
         }
     }
+    if (conflicts.length) throw new Error("Конфликт синхронизации. Данные не отправлены. " + conflicts.slice(0, 3).join("; "));
+    return { plan, targets };
+}
 
+async function readCloudSnapshot(userId) {
     return {
-
-        dictionaries: addedDictionaries,
-
-        words: addedWords
+        dictionaries: await fetchCloudRows("dictionaries", userId),
+        words: await fetchCloudRows("words", userId)
     };
+}
+
+// Условное обновление защищает от перезаписи записи,
+// изменившейся после чтения. Удаление выполняется мягко.
+async function applySyncChange(table, change, userId) {
+    checkSyncAccount(userId);
+    const now = new Date().toISOString();
+    if (change.type === "insert") {
+        const { error } = await supabaseClient.from(table)
+            .insert({ ...change.row, updated_at: now });
+        if (error) throw error;
+        return;
+    }
+    const old = change.old;
+    const patch = change.type === "delete"
+        ? { deleted_at: now, updated_at: now }
+        : table === "dictionaries"
+            ? { name: change.row.name, updated_at: now }
+            : { korean: change.row.korean, russian: change.row.russian,
+                initial_correct: 0, initial_incorrect: 0, initial_streak: 0,
+                updated_at: now };
+    let query = supabaseClient.from(table).update(patch)
+        .eq("user_id", userId).eq("id", old.id)
+        .eq("updated_at", old.updated_at).is("deleted_at", null);
+    if (table === "dictionaries") query = query.eq("name", old.name);
+    else query = query.eq("korean", old.korean).eq("russian", old.russian);
+    const { data, error } = await query.select("id");
+    if (error) throw error;
+    if (data.length !== 1) throw new Error("Облачная запись изменилась. Повторите обмен.");
+}
+
+function buildLocalFromCloud(cloud, before) {
+    const old = new Map(before.map(d => [d.id, d]));
+    const wordsByDictionary = new Map();
+    for (const w of cloud.words) {
+        if (w.deleted_at) continue;
+        if (!wordsByDictionary.has(w.dictionary_id)) wordsByDictionary.set(w.dictionary_id, []);
+        wordsByDictionary.get(w.dictionary_id).push(w);
+    }
+    return cloud.dictionaries.filter(d => !d.deleted_at).map(d => {
+        const previous = old.get(d.id);
+        const rows = wordsByDictionary.get(d.id) || [];
+        const byId = new Map(rows.map(w => [w.id, w]));
+        const orderedIds = [...(previous?.words || []).map(w => w.id).filter(id => byId.has(id))];
+        const seen = new Set(orderedIds);
+        for (const w of rows) if (!seen.has(w.id)) orderedIds.push(w.id);
+        const previousWords = new Map((previous?.words || []).map(w => [w.id, w]));
+        return { ...previous, id: d.id, name: d.name, createdAt: d.created_at,
+            updatedAt: d.updated_at,
+            words: orderedIds.map(id => {
+                const w = byId.get(id), prev = previousWords.get(id);
+                const unchanged = prev && prev.korean === w.korean && prev.russian === w.russian;
+                return { ...(unchanged ? prev : {}), id, korean: w.korean, russian: w.russian,
+                    correct: unchanged ? prev.correct || 0 : w.initial_correct || 0,
+                    incorrect: unchanged ? prev.incorrect || 0 : w.initial_incorrect || 0,
+                    streak: unchanged ? prev.streak || 0 : w.initial_streak || 0 };
+            }) };
+    });
+}
+
+async function exchangeDictionaryChanges(userId) {
+    const before = await getDictionaries();
+    const baseline = await readSyncBaseline();
+    const cloud = await readCloudSnapshot(userId);
+    const { plan, targets } = makeSyncPlan(syncLocalRows(before, userId), cloud, baseline);
+    // Сначала создаём родительские записи, затем изменяем слова,
+    // а удаление словарей выполняем последним.
+    const operations = [
+        ...plan.dictionaries.filter(c => c.type !== "delete").map(c => ["dictionaries", c]),
+        ...plan.words.map(c => ["words", c]),
+        ...plan.dictionaries.filter(c => c.type === "delete").map(c => ["dictionaries", c])
+    ];
+    for (const [table, change] of operations) await applySyncChange(table, change, userId);
+    const verified = await readCloudSnapshot(userId);
+    const nextBaseline = syncBaselineFrom(verified);
+    // Если в процессе обмена появилось стороннее изменение,
+    // не заменяем локальную базу потенциально устаревшим результатом.
+    for (const table of ["dictionaries", "words"]) {
+        const actual = new Map(nextBaseline[table].map(r => [r.id, r]));
+        for (const [id, expected] of targets[table]) {
+            if (!syncEqual(expected, actual.get(id) || null)) {
+                throw new Error("Облако изменилось во время обмена. Повторите синхронизацию.");
+            }
+            actual.delete(id);
+        }
+        if (actual.size) throw new Error("В облаке появились новые записи. Повторите обмен.");
+    }
+    checkSyncAccount(userId);
+    await commitSyncSnapshot(userId, before, buildLocalFromCloud(verified, before), nextBaseline, baseline);
+    return { initialized: !baseline, count: operations.length };
 }
 
 
@@ -520,6 +420,12 @@ async function synchronizeNow() {
         return;
     }
 
+    if (saving || trainingBusy || editorDirty ||
+        (trainingSession && !trainingSession.finished)) {
+        setSyncMessage("Завершите редактирование или тренировку перед обменом.", true);
+        return;
+    }
+
     if (!navigator.onLine) {
 
         setSyncMessage(
@@ -551,59 +457,16 @@ async function synchronizeNow() {
         const userId =
             await requireSyncUser();
 
-        setSyncMessage(
-            "Отправляем новые словари..."
-        );
-
-        const uploaded =
-            await uploadLocalDictionaries(
-                userId
-            );
-
-        setSyncMessage(
-            "Получаем словари из облака..."
-        );
-
-        const downloaded =
-            await downloadCloudDictionaries(
-                userId
-            );
-
+        setSyncMessage("Сравниваем локальные и облачные данные...");
+        const result = await exchangeDictionaryChanges(userId);
         checkSyncAccount(userId);
-
         await refreshDictionaries();
-
         await updateCloudStatistics(userId);
-
-        localStorage.setItem(
-
-            "lastSync_" + userId,
-
-            new Date().toISOString()
-        );
-
+        localStorage.setItem("lastSync_" + userId, new Date().toISOString());
         updateLastSync();
-
-        setSyncMessage(
-
-            "Обмен новыми данными завершён. " +
-
-            "К отправке: " +
-
-            uploaded.dictionaries +
-            " словарей, " +
-
-            uploaded.words +
-            " слов. " +
-
-            "Получено: " +
-
-            downloaded.dictionaries +
-            " словарей, " +
-
-            downloaded.words +
-            " слов."
-        );
+        setSyncMessage(result.initialized
+            ? "Контрольный снимок создан. Теперь можно редактировать и удалять словари."
+            : "Синхронизация завершена. Изменений в облаке: " + result.count + ".");
 
     } catch (error) {
 

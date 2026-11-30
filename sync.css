@@ -376,3 +376,54 @@
         font-size: 26px;
     }
 }
+
+/* ========================================
+   РЕЗЕРВНОЕ КОПИРОВАНИЕ
+======================================== */
+
+.backup-card {
+
+    margin-top: 20px;
+}
+
+.backup-card h2 {
+
+    margin-bottom: 12px;
+}
+
+.backup-features {
+
+    display: flex;
+    flex-direction: column;
+
+    gap: 10px;
+
+    margin: 18px 0;
+    padding: 16px;
+
+    background: #e5eee8;
+    color: #386b57;
+
+    border-radius: 14px;
+
+    font-size: 14px;
+}
+
+.backup-card button {
+
+    width: 100%;
+    margin-top: 10px;
+}
+
+.backup-card .auth-note {
+
+    margin-top: 14px;
+
+    font-size: 13px;
+}
+
+#backup-message {
+
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
