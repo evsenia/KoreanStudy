@@ -583,6 +583,8 @@ async function initSyncInterface() {
 
             </button>
 
+            <p class="auth-note">Beta: синхронизация тренировок в существующих словарях. Пока не изменяйте слова и переводы.</p>
+
             <p id="sync-message"
                class="auth-message"
                role="status">
@@ -612,7 +614,7 @@ async function initSyncInterface() {
 
     document.getElementById(
         "sync-now"
-    ).onclick = synchronizeNow;
+    ).onclick = synchronizeBetaNow;
 
     updateLastSync();
 
@@ -711,6 +713,237 @@ async function uploadTrainingAnswers() {
         return { local: local.length, verifiedNew: pending.length, alreadyPresent, deferred, cloudTotal: verified.size };
     } finally {
         syncBusy = false;
+        if (app && !storageSwitching) app.inert = wasInert;
+    }
+}
+
+// ========================================
+// ПРОБНОЕ ПОЛУЧЕНИЕ ИСТОРИИ ИЗ ОБЛАКА
+// Только для уже синхронизированных неизменённых слов.
+// ========================================
+function answerProgress(word, events) {
+    const progress = {
+        correct: word.initial_correct || 0,
+        incorrect: word.initial_incorrect || 0,
+        streak: word.initial_streak || 0
+    };
+    for (const a of [...events].sort((a,b) =>
+        Date.parse(a.answered_at) - Date.parse(b.answered_at) || a.id.localeCompare(b.id))) {
+        if (a.is_correct) { progress.correct++; progress.streak++; }
+        else { progress.incorrect++; progress.streak = 0; }
+    }
+    return progress;
+}
+
+async function downloadTrainingAnswers() {
+    if (syncBusy || saving || trainingBusy || editorDirty ||
+        (trainingSession && !trainingSession.finished)) {
+        throw new Error("Завершите тренировку, редактирование или обмен.");
+    }
+    if (!navigator.onLine) throw new Error("Нет подключения к интернету.");
+    syncBusy = true;
+    const app = document.querySelector(".app");
+    const wasInert = app?.inert;
+    if (app) app.inert = true;
+    try {
+        const userId = await requireSyncUser();
+        const cloud = await readCloudSnapshot(userId);
+        const remote = await fetchCloudRows("training_answers", userId);
+        const verified = await readCloudSnapshot(userId);
+        if (!syncEqual(cloud, verified)) throw new Error("Облачные словари изменились. Повторите проверку.");
+        const baseline = syncBaselineFrom(cloud);
+        const parents = new Set(baseline.dictionaries.map(d => d.id));
+        const active = new Map(cloud.words.filter(w => !w.deleted_at && parents.has(w.dictionary_id)).map(w => [w.id,w]));
+        const db = await openDatabase();
+        checkSyncAccount(userId);
+        const result = await new Promise((resolve,reject) => {
+            const tx = db.transaction([STORE_NAME, ANSWERS_STORE, META_STORE], "readwrite");
+            const ds = tx.objectStore(STORE_NAME), as = tx.objectStore(ANSWERS_STORE);
+            const dr = ds.getAll(), ar = as.getAll(), br = tx.objectStore(META_STORE).get(SYNC_BASELINE_KEY);
+            let ready = 0, reason, result;
+            function apply() {
+                if (++ready !== 3) return;
+                try {
+                    checkSyncAccount(userId);
+                    const canonical = rows => JSON.stringify([...rows].sort((a,b) => a.id.localeCompare(b.id)));
+                    const localRows = syncLocalRows(dr.result,userId);
+                    for (const table of ["dictionaries","words"]) {
+                        if (!br.result || canonical(br.result[table]) !== canonical(baseline[table]) ||
+                            canonical(localRows[table].map(r => syncContent(r,table))) !== canonical(baseline[table])) {
+                            throw new Error("Сначала требуется согласовать словари. История не изменена.");
+                        }
+                    }
+                    const local = new Map(ar.result.map(a => [a.id,a]));
+                    const merged = new Map(local);
+                    const validate = a => {
+                        if (!a.id || !a.word_id || !["ko-ru","ru-ko","listening"].includes(a.mode) ||
+                            typeof a.is_correct !== "boolean" || !Number.isFinite(Date.parse(a.answered_at))) {
+                            throw new Error("Некорректная запись истории.");
+                        }
+                    };
+                    const same = (a,b) => a.word_id === b.word_id && a.mode === b.mode &&
+                        a.is_correct === b.is_correct && Date.parse(a.answered_at) === Date.parse(b.answered_at);
+                    let downloaded = 0, skipped = 0;
+                    for (const a of remote) {
+                        validate(a);
+                        if (local.has(a.id) && !same(local.get(a.id),a)) throw new Error("Конфликт ID ответа: " + a.id);
+                        const w = active.get(a.word_id);
+                        if (!w) { skipped++; continue; }
+                        if (Date.parse(a.answered_at) < Date.parse(w.updated_at)) {
+                            throw new Error("Есть ответы до последнего изменения слова. Нужна проверка версии слова.");
+                        }
+                        if (!merged.has(a.id)) {
+                            const entry = {id:a.id,word_id:a.word_id,dictionary_id:w.dictionary_id,
+                                korean:w.korean,russian:w.russian,mode:a.mode,is_correct:a.is_correct,
+                                answered_at:new Date(a.answered_at).toISOString()};
+                            merged.set(a.id,entry); downloaded++;
+                        }
+                    }
+                    const groups = new Map(), oldGroups = new Map();
+                    for (const a of merged.values()) {
+                        validate(a);
+                        const w = active.get(a.word_id);
+                        if (!w) continue;
+                        if (a.dictionary_id !== w.dictionary_id || a.korean !== w.korean || a.russian !== w.russian ||
+                            Date.parse(a.answered_at) < Date.parse(w.updated_at)) {
+                            throw new Error("История относится к другой версии слова. Данные не изменены.");
+                        }
+                        if (!groups.has(w.id)) groups.set(w.id,[]);
+                        groups.get(w.id).push(a);
+                        if (local.has(a.id)) {
+                            if (!oldGroups.has(w.id)) oldGroups.set(w.id,[]);
+                            oldGroups.get(w.id).push(a);
+                        }
+                    }
+                    let correct = 0, incorrect = 0;
+                    for (const d of dr.result) {
+                        for (const w of d.words) {
+                            const cw = active.get(w.id);
+                            const old = answerProgress(cw,oldGroups.get(w.id)||[]);
+                            if (["correct","incorrect","streak"].some(k => (w[k]||0) !== old[k])) {
+                                throw new Error("Прежняя статистика отличается от облачной основы. Нужна отдельная миграция: " + w.korean);
+                            }
+                            Object.assign(w,answerProgress(cw,groups.get(w.id)||[]));
+                            correct += w.correct; incorrect += w.incorrect;
+                        }
+                        ds.put(d);
+                    }
+                    for (const [id,a] of merged) if (!local.has(id)) as.add(a);
+                    result = {downloaded, localTotal:merged.size, cloudTotal:remote.length, skipped, correct, incorrect};
+                } catch(e) { reason=e; tx.abort(); }
+            }
+            dr.onsuccess = ar.onsuccess = br.onsuccess = apply;
+            tx.oncomplete = () => resolve(result);
+            tx.onabort = () => reject(reason || tx.error || new Error("Получение истории прервано."));
+            tx.onerror = () => reject(tx.error || new Error("Ошибка записи истории."));
+        });
+        await refreshDictionaries();
+        return result;
+    } finally {
+        syncBusy = false;
+        if (app && !storageSwitching) app.inert = wasInert;
+    }
+}
+
+// Диагностика прежней статистики: только чтение.
+async function auditTrainingProgress() {
+    const userId = await requireSyncUser();
+    const cloud = await readCloudSnapshot(userId);
+    const db = await openDatabase();
+    checkSyncAccount(userId);
+    const [dictionaries, answers] = await new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_NAME, ANSWERS_STORE], 'readonly');
+        const d = tx.objectStore(STORE_NAME).getAll();
+        const a = tx.objectStore(ANSWERS_STORE).getAll();
+        tx.oncomplete = () => resolve([d.result, a.result]);
+        tx.onabort = tx.onerror = () => reject(tx.error || new Error('Ошибка чтения'));
+    });
+    checkSyncAccount(userId);
+    const rows = [];
+    const words = new Map(cloud.words.filter(w => !w.deleted_at).map(w => [w.id,w]));
+    const parents = new Set(cloud.dictionaries.filter(d => !d.deleted_at).map(d => d.id));
+    for (const d of dictionaries) for (const w of d.words) {
+        const cw = words.get(w.id);
+        const events = answers.filter(a => a.word_id === w.id);
+        if (!cw || !parents.has(cw.dictionary_id) || cw.dictionary_id !== d.id || cw.korean !== w.korean || cw.russian !== w.russian || events.some(a => a.korean !== w.korean || a.russian !== w.russian || a.dictionary_id !== d.id || Date.parse(a.answered_at) < Date.parse(cw.updated_at))) {
+            rows.push({word: w.korean, status: 'version_mismatch'}); continue;
+        }
+        const expected = answerProgress(cw, events);
+        const deltaCorrect = (w.correct || 0) - expected.correct;
+        const deltaIncorrect = (w.incorrect || 0) - expected.incorrect;
+        const deltaStreak = (w.streak || 0) - expected.streak;
+        rows.push({word:w.korean, events:events.length, deltaCorrect, deltaIncorrect, deltaStreak,
+            status: deltaCorrect || deltaIncorrect || deltaStreak ? 'review' : 'ok'});
+    }
+    return rows;
+}
+
+
+// v0.5 Beta: обмен на телефоне без консоли.
+// Не отправляем изменения словарей: миграция старого прогресса и версии слов
+// пока не реализованы. Первичная загрузка пустой базы разрешена.
+async function synchronizeBetaNow() {
+    if (syncBusy || backupBusy || saving || trainingBusy || editorDirty ||
+        (trainingSession && !trainingSession.finished)) {
+        setSyncMessage("Завершите тренировку, редактирование или обмен.", true);
+        return;
+    }
+    if (!navigator.onLine) {
+        setSyncMessage("Нет подключения к интернету. Ответы остаются на устройстве.", true);
+        return;
+    }
+    const app = document.querySelector(".app");
+    const button = document.getElementById("sync-now");
+    const wasInert = app?.inert;
+    syncBusy = true;
+    if (app) app.inert = true;
+    if (button) button.disabled = true;
+    try {
+        setSyncMessage("Проверяем словари...");
+        const userId = await requireSyncUser();
+        const before = await getDictionaries();
+        const previousBaseline = await readSyncBaseline();
+        const history = await getTrainingAnswers();
+        const cloud = await readCloudSnapshot(userId);
+        checkSyncAccount(userId);
+        const baseline = syncBaselineFrom(cloud);
+        const canonical = rows => JSON.stringify([...rows].sort((a,b) => a.id.localeCompare(b.id)));
+        const local = syncLocalRows(before, userId);
+        const equal = ["dictionaries", "words"].every(t =>
+            canonical(local[t].map(r => syncContent(r,t))) === canonical(baseline[t]));
+        const fresh = !previousBaseline && before.length === 0 && history.length === 0;
+        if (!equal && !fresh) {
+            throw new Error("Словари отличаются. В Beta синхронизация правок отключена; локальные данные сохранены.");
+        }
+        // Только чтение облачных словарей. Не вызываем обмен, который может отправить правки.
+        await commitSyncSnapshot(userId, before, buildLocalFromCloud(cloud, before), baseline, previousBaseline);
+        await refreshDictionaries();
+        const audit = await auditTrainingProgress();
+        if (audit.some(r => r.status !== "ok")) {
+            throw new Error("Статистика требует проверки. Ответы сохранены локально.");
+        }
+        // Проверенные функции имеют собственную блокировку syncBusy.
+        // Внешняя блокировка интерфейса сохраняется до окончания всего обмена.
+        syncBusy = false;
+        setSyncMessage("Отправляем историю тренировок...");
+        const sent = await uploadTrainingAnswers();
+        if (sent.deferred) throw new Error("Часть ответов отложена: " + sent.deferred + ". Локальная история сохранена.");
+        setSyncMessage("Получаем общую статистику...");
+        const received = await downloadTrainingAnswers();
+        if (received.skipped) throw new Error("Часть облачной истории требует проверки: " + received.skipped);
+        syncBusy = true;
+        checkSyncAccount(userId);
+        await updateCloudStatistics(userId);
+        localStorage.setItem("lastSync_" + userId, new Date().toISOString());
+        updateLastSync();
+        setSyncMessage("Синхронизация завершена. Отправлено: " + sent.verifiedNew +
+            ". Получено: " + received.downloaded + ". История: " + received.localTotal + " ответов.");
+    } catch (error) {
+        console.error("Ошибка Beta-синхронизации:", error);
+        setSyncMessage("Ошибка: " + error.message, true);
+    } finally {
+        syncBusy = false;
+        if (button) button.disabled = false;
         if (app && !storageSwitching) app.inert = wasInert;
     }
 }

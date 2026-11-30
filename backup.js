@@ -561,6 +561,16 @@ async function initBackupInterface() {
            role="status"></p>
     `;
 
+    const fullButton = document.createElement("button");
+    fullButton.className = "secondary-button";
+    fullButton.type = "button";
+    fullButton.textContent = "↓ Скачать полную копию с историей";
+    card.querySelector("#import-backup").before(fullButton);
+    fullButton.onclick = async () => {
+        try { await exportFullTrainingSnapshot(); }
+        catch (error) { setBackupMessage("Ошибка: " + error.message, true); }
+    };
+
     settings.appendChild(card);
 
     document.getElementById(
@@ -600,4 +610,36 @@ if (document.readyState === "loading") {
 } else {
 
     initBackupInterface();
+}
+
+// Полный диагностический снимок. Не заменяет обычную копию формата 1.
+async function exportFullTrainingSnapshot() {
+    if (backupBusy || syncBusy || saving || trainingBusy || editorDirty || (trainingSession && !trainingSession.finished)) {
+        throw new Error('Завершите тренировку, редактирование или обмен.');
+    }
+    setBackupBusy(true);
+    try {
+        const db = await openDatabase();
+        const databaseName = db.name;
+        const stores = [STORE_NAME, ANSWERS_STORE];
+        if (db.objectStoreNames.contains(META_STORE)) stores.push(META_STORE);
+        const snapshot = await new Promise((resolve, reject) => {
+            const tx = db.transaction(stores, 'readonly');
+            const dictionaries = tx.objectStore(STORE_NAME).getAll();
+            const answers = tx.objectStore(ANSWERS_STORE).getAll();
+            const baseline = stores.includes(META_STORE) ? tx.objectStore(META_STORE).get(SYNC_BASELINE_KEY) : null;
+            tx.oncomplete = () => resolve({dictionaries:dictionaries.result, training_answers:answers.result, syncBaseline:baseline?.result ?? null});
+            tx.onabort = tx.onerror = () => reject(tx.error || new Error('Ошибка чтения'));
+        });
+        if (storageSwitching || getActiveDatabaseName() !== databaseName) throw new Error('Аккаунт изменился.');
+        const data = {application:'KoreanStudy', formatVersion:2, exportedAt:new Date().toISOString(), ...snapshot};
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'KoreanStudy-backup-full-' + Date.now() + '.json';
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url),10000);
+        setBackupMessage('Полный снимок сформирован. Ответов: ' + snapshot.training_answers.length + '. Восстановление формата 2 пока не подключено.');
+        return {dictionaries:snapshot.dictionaries.length, answers:snapshot.training_answers.length};
+    } finally { setBackupBusy(false); }
 }

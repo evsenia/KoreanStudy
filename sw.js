@@ -1,6 +1,6 @@
 
 const CACHE_PREFIX = "korean-study-";
-const CACHE_NAME = CACHE_PREFIX + "v0.4";
+const CACHE_NAME = "korean-study-v0.5-beta";
 
 const FILES = [
     "./",
