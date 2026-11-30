@@ -583,7 +583,7 @@ async function initSyncInterface() {
 
             </button>
 
-            <p class="auth-note">Beta: синхронизация тренировок в существующих словарях. Пока не изменяйте слова и переводы.</p>
+            <p class="auth-note">Beta: добавление словарей и слов разрешено. Пока не изменяйте и не удаляйте синхронизированные записи.</p>
 
             <p id="sync-message"
                class="auth-message"
@@ -879,9 +879,54 @@ async function auditTrainingProgress() {
 }
 
 
+// Beta: разрешены только добавления с обеих сторон.
+function planBetaAdditions(local, cloud, previousBaseline, history) {
+    const baseline = syncBaselineFrom(cloud);
+    const inserts = {dictionaries: [], words: []};
+    const groups = new Map();
+    for (const a of history) {
+        if (!groups.has(a.word_id)) groups.set(a.word_id, []);
+        groups.get(a.word_id).push(a);
+    }
+    for (const t of ["dictionaries", "words"]) {
+        const lm = new Map(local[t].map(r => [r.id,r]));
+        const rm = new Map(baseline[t].map(r => [r.id,r]));
+        const all = new Map(cloud[t].map(r => [r.id,r]));
+        for (const b of previousBaseline?.[t] || []) {
+            if (!syncEqual(syncContent(lm.get(b.id),t),b) || !syncEqual(rm.get(b.id),b)) {
+                throw new Error("В Beta нельзя изменять или удалять синхронизированные записи: " + b.id);
+            }
+        }
+        for (const l of local[t]) {
+            if (rm.has(l.id)) {
+                if (!syncEqual(syncContent(l,t),rm.get(l.id))) throw new Error("Записи отличаются: " + l.id);
+                continue;
+            }
+            if (all.has(l.id)) throw new Error("Запись ранее удалена: " + l.id);
+            if (t === "dictionaries") {
+                inserts[t].push({...l});
+                continue;
+            }
+            // Не включаем события в исходные счётчики второй раз.
+            const events = groups.get(l.id) || [];
+            const progress = answerProgress({},events);
+            if (events.some(a => a.dictionary_id !== l.dictionary_id || a.korean !== l.korean || a.russian !== l.russian || !Number.isFinite(Date.parse(a.answered_at)))) {
+                throw new Error("История нового слова требует проверки: " + l.korean);
+            }
+            if (events.length && (l.initial_correct !== progress.correct || l.initial_incorrect !== progress.incorrect || l.initial_streak !== progress.streak)) {
+                throw new Error("Исходная статистика нового слова требует проверки: " + l.korean);
+            }
+            const stamp = events.length ? new Date(Math.min(...events.map(a => Date.parse(a.answered_at)))).toISOString() : new Date().toISOString();
+            inserts[t].push({...l, initial_correct: events.length ? 0 : l.initial_correct,
+                initial_incorrect: events.length ? 0 : l.initial_incorrect,
+                initial_streak: events.length ? 0 : l.initial_streak, updated_at: stamp});
+        }
+    }
+    return inserts;
+}
+
 // v0.5 Beta: обмен на телефоне без консоли.
-// Не отправляем изменения словарей: миграция старого прогресса и версии слов
-// пока не реализованы. Первичная загрузка пустой базы разрешена.
+// Разрешены добавления; изменение и удаление синхронизированных записей запрещены.
 async function synchronizeBetaNow() {
     if (syncBusy || backupBusy || saving || trainingBusy || editorDirty ||
         (trainingSession && !trainingSession.finished)) {
@@ -906,17 +951,27 @@ async function synchronizeBetaNow() {
         const history = await getTrainingAnswers();
         const cloud = await readCloudSnapshot(userId);
         checkSyncAccount(userId);
-        const baseline = syncBaselineFrom(cloud);
-        const canonical = rows => JSON.stringify([...rows].sort((a,b) => a.id.localeCompare(b.id)));
         const local = syncLocalRows(before, userId);
-        const equal = ["dictionaries", "words"].every(t =>
-            canonical(local[t].map(r => syncContent(r,t))) === canonical(baseline[t]));
-        const fresh = !previousBaseline && before.length === 0 && history.length === 0;
-        if (!equal && !fresh) {
-            throw new Error("Словари отличаются. В Beta синхронизация правок отключена; локальные данные сохранены.");
+        const inserts = planBetaAdditions(local, cloud, previousBaseline, history);
+        for (const t of ["dictionaries", "words"]) {
+            for (let i = 0; i < inserts[t].length; i += 100) {
+                checkSyncAccount(userId);
+                const {error} = await supabaseClient.from(t).insert(inserts[t].slice(i,i+100));
+                if (error) throw error;
+            }
         }
-        // Только чтение облачных словарей. Не вызываем обмен, который может отправить правки.
-        await commitSyncSnapshot(userId, before, buildLocalFromCloud(cloud, before), baseline, previousBaseline);
+        const verified = await readCloudSnapshot(userId);
+        const remaining = planBetaAdditions(local, verified, previousBaseline, history);
+        if (remaining.dictionaries.length || remaining.words.length) throw new Error("Не все добавления подтверждены. Повторите обмен.");
+        const baseline = syncBaselineFrom(verified);
+        // Проверяем, что ранее видимые облачные записи не изменились во время обмена.
+        const original = syncBaselineFrom(cloud);
+        for (const t of ["dictionaries", "words"]) {
+            const actual = new Map(baseline[t].map(r => [r.id,r]));
+            if (original[t].some(r => !syncEqual(r,actual.get(r.id)))) throw new Error("Облако изменилось во время обмена. Повторите проверку.");
+        }
+        checkSyncAccount(userId);
+        await commitSyncSnapshot(userId, before, buildLocalFromCloud(verified, before), baseline, previousBaseline);
         await refreshDictionaries();
         const audit = await auditTrainingProgress();
         if (audit.some(r => r.status !== "ok")) {
