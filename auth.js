@@ -526,6 +526,8 @@ function createAuthInterface() {
 
             </button>
 
+            <button type="button" class="text-button" id="auth-forgot">Забыли пароль?</button>
+
             <p class="auth-note">
 
                 Без авторизации приложение
@@ -613,6 +615,8 @@ function createAuthInterface() {
     document.getElementById(
         "logout-button"
     ).onclick = signOutUser;
+
+    document.getElementById("auth-forgot").onclick = requestPasswordReset;
 }
 
 
@@ -640,23 +644,8 @@ function initAuth() {
         return;
     }
 
-    supabaseClient.auth.onAuthStateChange(
-
-        function (event, session) {
-
-            currentUser =
-                session ? session.user : null;
-
-            renderAuthState();
-
-            if (event === "SIGNED_IN") {
-
-                setAuthMessage(
-                    "Вход выполнен успешно."
-                );
-            }
-        }
-    );
+    renderAuthState();
+    if (recoveryAccount && currentUser?.id === recoveryAccount) showRecoveryDialog();
 
     // Показываем ошибки возврата после OAuth.
 
@@ -687,6 +676,117 @@ function initAuth() {
     );
 }
 
+
+// Password recovery: subscribe before DOMContentLoaded, so redirect events are not missed.
+const RECOVERY_KEY = "koreanStudyRecoveryV1";
+let recoveryAccount = null;
+let recoverySaving = false;
+function recoveryMarker() {
+    try { return JSON.parse(sessionStorage.getItem(RECOVERY_KEY)); } catch (_) { return null; }
+}
+function clearRecovery() {
+    recoveryAccount = null;
+    try { sessionStorage.removeItem(RECOVERY_KEY); } catch (_) {}
+}
+async function requestPasswordReset() {
+    if (authBusy) return;
+    const input = document.getElementById("auth-email");
+    const email = input.value.trim();
+    if (!email || !input.checkValidity()) {
+        setAuthMessage("Введите электронную почту для восстановления пароля.", true);
+        input.focus(); return;
+    }
+    setAuthBusy(true);
+    try {
+        const {error} = await supabaseClient.auth.resetPasswordForEmail(email, {redirectTo:getAuthRedirectURL()});
+        if (error) throw error;
+        setAuthMessage("Если аккаунт существует и отправка разрешена, письмо со ссылкой поступит на указанную почту. Проверьте также спам.");
+    } catch (e) { setAuthMessage("Не удалось отправить письмо: " + e.message, true); }
+    finally { setAuthBusy(false); }
+}
+function showRecoveryDialog() {
+    if (!document.body || !recoveryAccount || currentUser?.id !== recoveryAccount) return;
+    let dialog = document.getElementById("password-recovery-dialog");
+    if (!dialog) {
+        dialog = document.createElement("dialog");
+        dialog.id = "password-recovery-dialog";
+        dialog.className = "content-card";
+        dialog.style.cssText = "width:min(90vw,420px);max-height:85dvh;overflow:auto;margin:auto;padding:20px;border:1px solid var(--border);border-radius:20px;background:var(--surface,#fff);color:var(--text,#25332c)";
+        dialog.innerHTML = `<form id="recovery-form"><h2>Новый пароль</h2><p class="hint" id="recovery-email"></p>
+        <label for="recovery-password">Новый пароль (минимум 8 символов)</label>
+        <input id="recovery-password" type="password" autocomplete="new-password" required minlength="8">
+        <label for="recovery-confirm">Повторите пароль</label>
+        <input id="recovery-confirm" type="password" autocomplete="new-password" required minlength="8">
+        <p id="recovery-message" role="status" class="auth-message"></p>
+        <button type="submit" class="primary-button">Сохранить пароль</button>
+        <button type="button" class="secondary-button" id="recovery-cancel">Отмена и выход</button></form>`;
+        document.body.appendChild(dialog);
+        dialog.addEventListener("cancel", e => e.preventDefault());
+        dialog.querySelector("form").onsubmit = saveRecoveredPassword;
+        dialog.querySelector("#recovery-cancel").onclick = async () => {
+            if (recoverySaving) return;
+            setRecoveryBusy(true);
+            try {
+                const {error} = await supabaseClient.auth.signOut({scope:"local"});
+                if (error) throw error;
+                clearRecovery(); dialog.close(); dialog.querySelector("form").reset();
+            } catch(e) { recoveryMessage("Не удалось выйти: " + e.message, true); }
+            finally { setRecoveryBusy(false); }
+        };
+    }
+    dialog.querySelector("#recovery-email").textContent = currentUser.email || "";
+    if (!dialog.open) dialog.showModal();
+}
+function recoveryMessage(message, error=false) {
+    const node = document.getElementById("recovery-message");
+    if (node) { node.textContent=message; node.classList.toggle("auth-error", error); }
+}
+function setRecoveryBusy(value) {
+    recoverySaving=value;
+    document.querySelectorAll("#password-recovery-dialog button").forEach(b=>b.disabled=value);
+}
+async function saveRecoveredPassword(event) {
+    event.preventDefault();
+    if (recoverySaving || !recoveryAccount) return;
+    const password = document.getElementById("recovery-password").value;
+    const confirmation = document.getElementById("recovery-confirm").value;
+    if (password.length < 8 || password !== confirmation) {
+        recoveryMessage("Пароли должны совпадать и содержать минимум 8 символов.",true); return;
+    }
+    setRecoveryBusy(true);
+    try {
+        const {data,error} = await supabaseClient.auth.getUser();
+        if (error) throw error;
+        if (!recoveryAccount || data.user?.id !== recoveryAccount) throw new Error("Сессия восстановления изменилась. Запросите новую ссылку.");
+        const result = await supabaseClient.auth.updateUser({password});
+        if (result.error) throw result.error;
+        clearRecovery();
+        const dialog = document.getElementById("password-recovery-dialog");
+        dialog.querySelector("form").reset(); dialog.close();
+        if (typeof showPage === "function") showPage("settings");
+        setAuthMessage("Пароль успешно изменён. Словари и история сохранены в вашем аккаунте.");
+    } catch(e) { recoveryMessage("Не удалось изменить пароль: " + e.message,true); }
+    finally { setRecoveryBusy(false); }
+}
+if (typeof supabaseClient !== "undefined" && supabaseClient) {
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+        currentUser = session?.user || null;
+        if (event === "PASSWORD_RECOVERY" && currentUser) {
+            recoveryAccount = currentUser.id;
+            try { sessionStorage.setItem(RECOVERY_KEY, JSON.stringify({id: recoveryAccount, until:Date.now()+3600000})); } catch (_) {}
+        } else if (event === "INITIAL_SESSION" && currentUser) {
+            const marker = recoveryMarker();
+            if (marker?.id === currentUser.id && marker.until > Date.now()) recoveryAccount = marker.id;
+        } else if (event === "SIGNED_OUT" || (recoveryAccount && currentUser?.id !== recoveryAccount)) {
+            clearRecovery();
+            const dialog = document.getElementById("password-recovery-dialog");
+            if (dialog?.open) { dialog.querySelector("form").reset(); dialog.close(); }
+        }
+        renderAuthState();
+        if (recoveryAccount && currentUser?.id === recoveryAccount) showRecoveryDialog();
+        else if (event === "SIGNED_IN") setAuthMessage("Вход выполнен успешно.");
+    });
+}
 
 // ========================================
 // ЗАПУСК

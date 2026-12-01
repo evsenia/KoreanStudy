@@ -1436,7 +1436,7 @@ document.addEventListener(
             showPage("home");
 
             console.log(
-                "Korean Study v0.5.6 успешно запущен"
+                "Korean Study v0.5.7 успешно запущен"
             );
 
         } catch (error) {

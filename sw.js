@@ -1,6 +1,6 @@
 
 const CACHE_PREFIX = "korean-study-";
-const CACHE_NAME = "korean-study-v0.5.6-test";
+const CACHE_NAME = "korean-study-v0.5.7-test";
 
 const FILES = [
     "./",
@@ -17,7 +17,7 @@ const FILES = [
     "./manifest.json",
     "./icons/icon-192.png",
     "./icons/icon-512.png"
-].map(path => /\.(js|css)$/.test(path) ? path + "?v=0.5.6-test" : path);
+].map(path => /\.(js|css)$/.test(path) ? path + "?v=0.5.7-test" : path);
 // Сохранение файлов приложения
 
 self.addEventListener("install", event => {
