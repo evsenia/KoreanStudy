@@ -7,7 +7,7 @@
     <meta charset="UTF-8">
 
     <meta name="viewport"
-          content="width=device-width, initial-scale=1.0">
+          content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
     <meta name="theme-color" content="#386b57">
     <link rel="manifest" href="manifest.json">
@@ -26,6 +26,7 @@
     <link rel="stylesheet" href="sync.css">
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="training.css">
+    <link rel="stylesheet" href="flashcards.css">
 
 </head>
 
@@ -115,6 +116,11 @@
                     id="add-dictionary">
                 + Создать новый словарь
             </button>
+            <details class="content-card" style="margin-top:20px">
+                <summary>Корзина</summary>
+                <p class="hint">Удалённые словари и прежние версии слов сохраняются до восстановления. Автоматической очистки пока нет.</p>
+                <div id="trash-list"></div>
+            </details>
 
         </section>
 
@@ -298,7 +304,7 @@
             <h1>Тренировка</h1>
 
             <p class="page-description">
-                Выберите режим изучения слов.
+                Выберите режим изучения слов или грамматики.
             </p>
 
             <label for="dictionary-select">
@@ -306,6 +312,8 @@
             </label>
 
             <select id="dictionary-select"></select>
+            <label for="training-scope">Объём занятия</label>
+            <select id="training-scope"><option value="all">Весь словарь</option><option value="quick">10 случайных слов</option></select>
 
             <div class="training-grid">
 
@@ -333,26 +341,50 @@
                     <small>Запоминайте новые слова</small>
                 </button>
 
-                <button class="mode-card" disabled>
+                <button class="mode-card" id="mistakes-mode" type="button" disabled>
                     <span class="mode-icon">↻</span>
                     <strong>Работа над ошибками</strong>
                     <small>Повторяйте сложные слова</small>
                 </button>
 
-                <button class="mode-card" disabled>
-                    <span class="mode-icon">✎</span>
-                    <strong>Письмо</strong>
-                    <small>Вводите слова самостоятельно</small>
+                <button class="mode-card" type="button" data-page="grammar">
+                    <span class="mode-icon" lang="ko">문</span>
+                    <strong>Грамматика</strong>
+                    <small>Изучайте частицы и конструкции</small>
                 </button>
 
             </div>
 
             <p class="hint">
-                Тренировки подключим на следующем этапе.
+                Перевод, аудирование, карточки, ошибки и грамматика.
             </p>
 
         </section>
 
+
+        <section id="mistakes" class="page">
+            <button type="button" class="text-button back-button" data-page="training">← К тренировкам</button>
+            <h1>Работа над ошибками</h1>
+            <p class="page-description">Повторяйте слова с накопленными ошибками, пока не ответите правильно три раза подряд.</p>
+            <article class="content-card">
+                <label for="mistake-dictionary">Словари</label>
+                <select id="mistake-dictionary"></select>
+                <label for="mistake-mode">Направление</label>
+                <select id="mistake-mode"><option value="ko-ru">Корейский → русский</option><option value="ru-ko">Русский → корейский</option><option value="listening">Аудирование</option></select>
+                <label for="mistake-scope">Объём занятия</label>
+                <select id="mistake-scope"><option value="all">Все сложные слова</option><option value="quick">До 10 случайных слов</option></select>
+                <p id="mistake-summary" class="mistake-summary" role="status">Выберите словарь.</p>
+                <button class="primary-button" type="button" id="start-mistakes" disabled>Начать повторение</button>
+                <p class="hint">Ответы сохраняются в общей статистике. Удалённые и уже изученные слова не включаются.</p>
+            </article>
+        </section>
+
+        <section id="grammar" class="page">
+            <button type="button" class="text-button back-button" data-page="training">← К тренировкам</button>
+            <h1>Грамматика</h1>
+            <p class="page-description">Краткие правила, примеры и упражнения с выбором ответа.</p>
+            <div id="grammar-content"></div>
+        </section>
 
         <!-- СТАТИСТИКА -->
 
@@ -387,14 +419,33 @@
                 <article class="stat-card">
                     <span class="stat-number"
                           id="stat-accuracy">—</span>
-                    <span>Верных ответов</span>
+                    <span>Точность (активные слова)</span>
                 </article>
 
             </div>
 
+            <article class="content-card history-card">
+                <h2>Результаты тренировок</h2>
+                <div class="history-metrics">
+                    <div><strong id="history-total">—</strong><span>Всего ответов</span></div>
+                    <div><strong id="history-correct">—</strong><span>Верно</span></div>
+                    <div class="history-errors"><strong id="history-incorrect">—</strong><span>Ошибок</span></div>
+                </div>
+                <div id="history-ratio" class="history-ratio" role="img" aria-label="Распределение ответов">
+                    <span id="history-ratio-correct"></span><span id="history-ratio-incorrect"></span>
+                </div>
+                <div class="history-today-row"><span>Ответов сегодня</span><strong id="history-today">—</strong></div>
+                <p class="hint">Включая историю удалённых словарей. Самооценка карточек и упражнения по грамматике не учитываются.</p>
+                <p id="history-status" class="hint" role="status">Читаем локальную историю…</p>
+            </article>
+            <article class="content-card activity-card">
+                <h2>Активность за последние 7 дней</h2>
+                <div id="activity-chart" class="activity-chart" role="img" aria-label="Количество ответов за семь дней"></div>
+                <p class="hint" id="activity-summary">По локальной истории ответов.</p>
+            </article>
             <article class="content-card">
-
                 <h2>Прогресс по словарям</h2>
+                <p class="hint">Изучено: три правильных ответа подряд. Один правильный ответ уже сохраняется в истории, но не делает слово изученным.</p>
 
                 <div id="dictionary-progress"></div>
 
@@ -455,7 +506,7 @@
 
                 <h2>О приложении</h2>
 
-                <p>Korean Study v0.2</p>
+                <p>Korean Study v0.5.4 (тест)</p>
 
                 <p>
                     Персональный тренажёр корейского языка.
@@ -505,10 +556,14 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
 <script src="config.js"></script>
+<script src="dictionaries/defaults.js"></script>
 <script src="storage.js"></script>
 <script src="app.js"></script>
+<script src="audio/index.js"></script>
 <script src="speech.js"></script>
 <script src="training.js"></script>
+<script src="grammar.js"></script>
+<script src="flashcards.js"></script>
 <script src="auth.js"></script>
 <script src="sync.js"></script>
 <script src="migration.js"></script>

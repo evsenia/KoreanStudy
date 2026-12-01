@@ -106,11 +106,15 @@ function showPage(pageName, force = false) {
 
     target.classList.add("active");
 
+    const previousPage = currentPage;
     currentPage = pageName;
 
     const navPage = pageName === "dictionary-editor"
         ? "dictionaries"
-        : pageName;
+        : ["quiz", "flashcards", "mistakes", "grammar"].includes(pageName) ? "training" : pageName;
+    if (pageName === "statistics") renderAnswerHistory().catch(console.error);
+    if (pageName === "mistakes" && typeof renderMistakeSettings === "function") renderMistakeSettings();
+    if (["quiz", "flashcards"].includes(previousPage) && previousPage !== pageName && typeof scheduleLifecycleSync === "function") scheduleLifecycleSync();
 
     document.querySelectorAll(".nav-button")
         .forEach(button => {
@@ -145,6 +149,9 @@ async function refreshDictionaries() {
     renderDictionaries();
     renderTrainingSelect();
     renderStatistics();
+    if (currentPage === "mistakes" && typeof renderMistakeSettings === "function") renderMistakeSettings();
+    await renderAnswerHistory().catch(error => { console.error(error); el("history-status").textContent = "Не удалось прочитать историю ответов."; });
+    await renderTrash();
 }
 
 
@@ -1002,7 +1009,7 @@ async function saveCurrentDictionary() {
 
     try {
 
-        await saveDictionary(currentDictionary);
+        await saveDictionary(currentDictionary, original);
 
         editorDirty = false;
 
@@ -1041,13 +1048,15 @@ async function removeDictionary(id) {
 
     const approved = confirm(
         `Удалить словарь «${dictionary.name}»?\n` +
-        `Все слова и статистика будут удалены.`
+        `Словарь переместится в корзину. Статистика сохранится.`
     );
 
     if (!approved) {
         return;
     }
 
+    if (saving || syncBusy || backupBusy) return;
+    saving = true;
     try {
 
         await deleteDictionary(id);
@@ -1058,7 +1067,7 @@ async function removeDictionary(id) {
         alert(
             "Ошибка удаления: " + error.message
         );
-    }
+    } finally { saving = false; }
 }
 
 
@@ -1184,6 +1193,7 @@ function renderStatistics() {
 
                     </div>
 
+                    <p class="hint">Отвечали на ${dictionary.words.filter(w => w.correct + w.incorrect > 0).length} из ${dictionary.words.length} · Верно: ${dictionary.words.reduce((sum,w)=>sum+(w.correct||0),0)} · Ошибок: ${dictionary.words.reduce((sum,w)=>sum+(w.incorrect||0),0)}</p>
                     <div class="progress-info">
 
                         <span>
@@ -1425,7 +1435,7 @@ document.addEventListener(
             showPage("home");
 
             console.log(
-                "Korean Study v0.2 успешно запущен"
+                "Korean Study v0.5.4 успешно запущен"
             );
 
         } catch (error) {
@@ -1439,3 +1449,93 @@ document.addEventListener(
         }
     }
 );
+
+// Корзина: удаление не уничтожает ни записи, ни историю.
+async function renderTrash(){
+    const container=el("trash-list"); if(!container)return;
+    const all=await getAllStoredDictionaries();
+    const rows=[];
+    for(const d of all){
+        if(d.deletedAt){rows.push(`<div class="content-card"><strong>${escapeHTML(d.name)}</strong><p>${wordCountText(d.words.filter(w=>!w.deletedAt).length)} · Удалён ${escapeHTML(new Date(d.deletedAt).toLocaleDateString("ru-RU"))}</p><button class="secondary-button" data-restore-dictionary="${escapeHTML(d.id)}">Восстановить словарь</button></div>`);continue;}
+        for(const w of d.words.filter(w=>w.deletedAt))rows.push(`<div class="content-card"><strong lang="ko">${escapeHTML(w.korean)}</strong><p>${escapeHTML(w.russian)} · ${escapeHTML(d.name)}</p><button class="secondary-button" data-restore-word="${escapeHTML(w.id)}" data-restore-parent="${escapeHTML(d.id)}">Восстановить слово</button></div>`);
+    }
+    container.innerHTML=rows.join("")||'<p class="hint">Корзина пуста.</p>';
+}
+document.addEventListener("click",async event=>{
+    const b=event.target.closest("[data-restore-dictionary],[data-restore-word]");
+    if(!b||b.disabled||saving||syncBusy||backupBusy)return;
+    saving=true;b.disabled=true;
+    try{
+        if(b.dataset.restoreDictionary)await restoreDeletedDictionary(b.dataset.restoreDictionary);
+        else await restoreDeletedWord(b.dataset.restoreParent,b.dataset.restoreWord);
+        await refreshDictionaries();
+    }catch(e){alert(e.message);}finally{saving=false;b.disabled=false;}
+});
+
+// History is independent of active dictionaries and does not require the network.
+function summarizeAnswerHistory(answers, now = new Date()) {
+    const valid = answers.filter(a => typeof a.is_correct === "boolean");
+    const day = now.toDateString();
+    const today = valid.filter(a => new Date(a.answered_at).toDateString() === day).length;
+    const correct = valid.filter(a => a.is_correct).length;
+    return {total:valid.length, correct, incorrect:valid.length-correct, today};
+}
+// Group by local calendar day, including days with no answers. No cloud requests.
+function answerActivityByDay(answers, now = new Date()) {
+    const days = [];
+    for (let offset = 6; offset >= 0; offset--) {
+        const date = new Date(now);
+        date.setHours(0, 0, 0, 0);
+        date.setDate(date.getDate() - offset);
+        days.push({ key: date.toDateString(), label: date.toLocaleDateString("ru-RU", {day:"2-digit", month:"2-digit"}), correct:0, incorrect:0, total:0 });
+    }
+    const byDay = new Map(days.map(day => [day.key, day]));
+    for (const answer of answers) {
+        if (typeof answer.is_correct !== "boolean") continue;
+        const day = byDay.get(new Date(answer.answered_at).toDateString());
+        if (!day) continue;
+        day.total++;
+        day[answer.is_correct ? "correct" : "incorrect"]++;
+    }
+    return days;
+}
+function renderActivityChart(answers, now) {
+    const chart = el("activity-chart");
+    if (!chart) return;
+    const days = answerActivityByDay(answers, now);
+    const peak = Math.max(1, ...days.map(day => day.total));
+    chart.innerHTML = days.map(day => `<div class="activity-column" title="${escapeHTML(day.label)}: ${day.total} ответов, верно ${day.correct}, ошибок ${day.incorrect}">
+        <div class="activity-bar-area"><div class="activity-bar-stack" style="height:${day.total / peak * 100}%">
+            <span class="activity-value">${day.total}</span>
+            <div class="activity-bar" style="height:100%"></div>
+        </div></div><span class="activity-date">${escapeHTML(day.label)}</span></div>`).join("");
+    chart.setAttribute("aria-label", days.map(day => `${day.label}: ${day.total} ответов`).join("; "));
+    const total = days.reduce((sum, day) => sum + day.total, 0);
+    el("activity-summary").textContent = `За 7 дней: ${total} ответов. Даты по местному времени устройства.`;
+}
+let historyRenderVersion = 0;
+async function renderAnswerHistory() {
+    const status = el("history-status"); if (!status) return;
+    const version = ++historyRenderVersion;
+    const db = await openDatabase();
+    const answers = await getTrainingAnswers();
+    let confirmed = null;
+    if (storageUserId && db.objectStoreNames.contains(META_STORE)) {
+        confirmed = await databaseOperation("readonly", store => store.get("confirmedAnswerIdsV1"), db.name, META_STORE);
+    }
+    if (version !== historyRenderVersion || storageSwitching || db.name !== getActiveDatabaseName()) return;
+    const now = new Date();
+    const result = summarizeAnswerHistory(answers, now);
+    for (const key of ["total","correct","incorrect","today"]) el("history-"+key).textContent = result[key];
+    const ratio = result.total ? result.correct / result.total * 100 : 0;
+    el("history-ratio-correct").style.width = `${ratio}%`;
+    el("history-ratio-incorrect").style.width = `${result.total ? 100 - ratio : 0}%`;
+    el("history-ratio").setAttribute("aria-label", `Верно: ${result.correct}; ошибок: ${result.incorrect}`);
+    renderActivityChart(answers, now);
+    if (!storageUserId) status.textContent = "Гостевой режим: история хранится на этом устройстве.";
+    else if (!Array.isArray(confirmed)) status.textContent = "Статус отправки станет известен после успешной синхронизации.";
+    else {
+        const ids = new Set(confirmed), pending = answers.filter(a => !ids.has(a.id)).length;
+        status.textContent = pending ? "Ответов без подтверждения облака: " + pending : "Все локальные ответы подтверждены облаком при последнем обмене.";
+    }
+}

@@ -63,133 +63,110 @@ function trainingModeName(mode) {
 // НАЧАЛО ТРЕНИРОВКИ
 // ========================================
 
-function startTraining(mode, retryWords = null) {
+function startTraining(mode, retryWords = null, scope = el("training-scope").value) {
+    const dictionary = dictionaries.find(d => d.id === el("dictionary-select").value);
+    if (!dictionary) { alert("Сначала выберите словарь."); return; }
+    startWordTraining({mode, scope, dictionaryId:dictionary.id, retryWords, kind:"normal"});
+}
 
-    if (trainingBusy) {
-        return;
-    }
-
-    const dictionaryId =
-        el("dictionary-select").value;
-
-    const dictionary = dictionaries.find(
-        d => d.id === dictionaryId
-    );
-
-    if (!dictionary) {
-
-        alert("Сначала выберите словарь.");
-        return;
-    }
-
-    if (mode === "listening" && !speechSupported()) {
-
-        alert("Этот браузер не поддерживает озвучку.");
-        return;
-    }
-
-    const answerField = mode === "ru-ko"
-        ? "korean"
-        : "russian";
-
-    const questionField = mode === "ru-ko"
-        ? "russian"
-        : "korean";
-
-    const uniqueAnswers = new Set(
-        dictionary.words.map(word =>
-            normalizeAnswer(word[answerField])
-        )
-    );
-
-    if (uniqueAnswers.size < 2) {
-
-        alert(
-            "Для тренировки необходимо минимум " +
-            "два разных варианта ответа."
-        );
-
-        return;
-    }
-
-    const sourceWords = retryWords
-        ? dictionary.words.filter(word =>
-            retryWords.includes(word.id)
-        )
-        : dictionary.words;
-
-    if (sourceWords.length === 0) {
-
-        alert("Нет слов для тренировки.");
-        return;
-    }
-
-    stopSpeech();
-
+// A difficult word has at least one error and is not yet mastered.
+// This uses current counters, including any legacy initial progress.
+function isDifficultWord(word) {
+    return (word.incorrect || 0) > 0 && (word.streak || 0) < 3;
+}
+function trainingWordPool(items, dictionaryId = null) {
+    return items.filter(d => !d.deletedAt && (dictionaryId === null || d.id === dictionaryId))
+        .flatMap(d => d.words.filter(w => !w.deletedAt).map(w => ({...w, dictionaryId:d.id, dictionaryName:d.name})));
+}
+function startWordTraining({mode, scope, dictionaryId = null, retryWords = null, kind = "normal"}) {
+    if (trainingBusy || saving || syncBusy || backupBusy || storageSwitching) return false;
+    if (!["ko-ru", "ru-ko", "listening"].includes(mode)) return false;
+    const dictionary = dictionaries.find(d => d.id === dictionaryId);
+    if (dictionaryId !== null && !dictionary) { alert("Словарь недоступен."); return false; }
+    if (mode === "listening" && !speechSupported()) { alert("Этот браузер не поддерживает озвучку."); return false; }
+    const answerField = mode === "ru-ko" ? "korean" : "russian";
+    const questionField = mode === "ru-ko" ? "russian" : "korean";
+    const allWords = trainingWordPool(dictionaries, dictionaryId);
+    const uniqueAnswers = new Set(allWords.map(w => normalizeAnswer(w[answerField])));
+    const retryIds = retryWords === null ? null : new Set(retryWords);
+    const sourceWords = allWords.filter(w => retryIds !== null ? retryIds.has(w.id) : kind === "mistakes" ? isDifficultWord(w) : true);
+    if (!sourceWords.length) { alert(kind === "mistakes" ? "Нет сложных слов для повторения." : "Нет слов для тренировки."); return false; }
+    if (uniqueAnswers.size < 2) { alert("Для тренировки необходимо минимум два разных варианта ответа."); return false; }
+    const previousSession = trainingSession;
     trainingSession = {
-
-        dictionaryId: dictionary.id,
-        dictionaryName: dictionary.name,
-
-        mode: mode,
-
-        answerField: answerField,
-        questionField: questionField,
-
-        allWords: dictionary.words.map(
-            word => ({ ...word })
-        ),
-
-        words: shuffleArray(
-            sourceWords.map(word => ({ ...word }))
-        ),
-
-        index: 0,
-
-        correct: 0,
-        incorrect: 0,
-
-        mistakes: [],
-
-        answered: false,
-        finished: false
+        dictionaryId, dictionaryName:dictionary?.name || "Все словари", kind, mode, scope,
+        answerField, questionField, allWords,
+        words:shuffleArray(sourceWords), index:0, correct:0, incorrect:0,
+        mistakes:[], answered:false, finished:false
     };
-
-    // Исключаем вопросы, для которых
-    // невозможно подобрать неправильные ответы.
-
-    trainingSession.words =
-        trainingSession.words.filter(
-            word => generateOptions(word).length > 0
-        );
-
-    if (trainingSession.words.length === 0) {
-
-        trainingSession = null;
-
-        alert(
-            "В словаре нет подходящих вопросов " +
-            "для выбранного режима."
-        );
-
-        return;
+    trainingSession.words = trainingSession.words.filter(word => generateOptions(word).length > 0);
+    if (retryIds === null && scope === "quick") trainingSession.words = trainingSession.words.slice(0,10);
+    if (!trainingSession.words.length) {
+        trainingSession = previousSession;
+        alert("В словаре нет подходящих вопросов для выбранного режима."); return false;
     }
-
-    try {
-
-        localStorage.setItem(
-            "lastDictionary",
-            dictionary.id
-        );
-
-    } catch (error) {
-
-        console.warn(error);
+    if (mode === "listening" && !speechSettings.enabled) setSpeechEnabled(true);
+    stopSpeech();
+    if (dictionary) {
+        try { localStorage.setItem("lastDictionary", dictionary.id); } catch (error) { console.warn(error); }
     }
-
-    showPage("quiz");
-
+    if (!showPage("quiz")) { trainingSession = previousSession; return false; }
     renderQuestion();
+    return true;
+}
+
+const MISTAKES_ALL = "all-dictionaries";
+function chosenMistakeDictionary() {
+    const select = el("mistake-dictionary");
+    return !select.value || select.value === MISTAKES_ALL ? null : select.value;
+}
+function renderMistakeSettings(preferredId) {
+    const select = el("mistake-dictionary");
+    if (!select) return;
+    const value = preferredId === undefined ? select.value : preferredId;
+    select.replaceChildren();
+    const all = document.createElement("option");
+    all.value = MISTAKES_ALL; all.textContent = "Все словари"; select.appendChild(all);
+    for (const d of dictionaries) {
+        const option = document.createElement("option");
+        option.value = d.id; option.textContent = d.name; select.appendChild(option);
+    }
+    select.value = dictionaries.some(d => d.id === value) ? value : MISTAKES_ALL;
+    const listening = el("mistake-mode").querySelector('[value="listening"]');
+    listening.disabled = !speechSupported();
+    if (listening.disabled && el("mistake-mode").value === "listening") el("mistake-mode").value = "ko-ru";
+    updateMistakeSummary();
+}
+function updateMistakeSummary() {
+    const pool = trainingWordPool(dictionaries, chosenMistakeDictionary());
+    const mode = el("mistake-mode").value;
+    const answerField = mode === "ru-ko" ? "korean" : "russian";
+    const questionField = mode === "ru-ko" ? "russian" : "korean";
+    const eligible = pool.filter(isDifficultWord);
+    const allAnswers = new Set(pool.map(w => normalizeAnswer(w[answerField])));
+    // Same question may have multiple accepted translations: don't use them as distractors.
+    const byQuestion = new Map();
+    for (const w of pool) {
+        const question = normalizeAnswer(w[questionField]);
+        if (!byQuestion.has(question)) byQuestion.set(question, new Set());
+        byQuestion.get(question).add(normalizeAnswer(w[answerField]));
+    }
+    const usable = eligible.filter(w => byQuestion.get(normalizeAnswer(w[questionField])).size < allAnswers.size).length;
+    const size = el("mistake-scope").value === "quick" ? Math.min(10, usable) : usable;
+    const text = !eligible.length ? "Нет сложных слов. Здесь появятся слова, в которых вы ошибались." :
+        !usable ? "Есть сложные слова, но недостаточно различных вариантов ответа. Выберите все словари." :
+        `Сложных слов: ${eligible.length}. В тренировке: ${size}.` + (usable < eligible.length ? ` Без подходящих вариантов ответа: ${eligible.length - usable}.` : "");
+    el("mistake-summary").textContent = text;
+    el("start-mistakes").disabled = !size;
+}
+function openMistakes() {
+    if (!showPage("mistakes")) return;
+    renderMistakeSettings(el("dictionary-select").value);
+    el("mistake-scope").value = el("training-scope").value;
+    updateMistakeSummary();
+}
+function startMistakesFromSettings() {
+    startWordTraining({mode:el("mistake-mode").value, scope:el("mistake-scope").value, dictionaryId:chosenMistakeDictionary(), kind:"mistakes"});
 }
 
 
@@ -347,11 +324,11 @@ function renderQuestion() {
         </div>
 
         <p class="quiz-dictionary">
-            ${escapeHTML(session.dictionaryName)}
+            ${escapeHTML(session.dictionaryId === null ? word.dictionaryName : session.dictionaryName)}
         </p>
 
         <p class="training-mode-name">
-            ${trainingModeName(session.mode)}
+            ${session.kind === "mistakes" ? "Работа над ошибками · " : ""}${trainingModeName(session.mode)}
         </p>
 
         <div class="progress-track"
@@ -487,6 +464,7 @@ function renderQuestion() {
         };
     });
 
+    mountStudySound(el("quiz").querySelector(".quiz-top"), listening);
     el("next-question").onclick =
         nextQuestion;
 
@@ -567,7 +545,7 @@ async function checkAnswer(selectedIndex) {
     try {
 
         await recordTrainingAnswer(
-            session.dictionaryId,
+            word.dictionaryId || session.dictionaryId,
             word,
             session.mode,
             selected.correct
@@ -796,7 +774,7 @@ function finishTraining(early = false) {
             </span>
 
             <p>
-                ${trainingModeName(session.mode)}
+                ${session.kind === "mistakes" ? "Работа над ошибками · " : ""}${trainingModeName(session.mode)}
             </p>
 
             <div class="result-symbol">
@@ -997,7 +975,8 @@ function finishTraining(early = false) {
 
         trainingSession = null;
 
-        selectTrainingDictionary(id);
+        if (session.kind === "mistakes") showPage("mistakes");
+        else selectTrainingDictionary(id);
     };
 
     window.scrollTo(0, 0);
@@ -1028,10 +1007,12 @@ function restartTraining(onlyMistakes) {
 
         : null;
 
-    el("dictionary-select").value =
-        session.dictionaryId;
-
-    startTraining(mode, ids);
+    if (session.kind === "mistakes") {
+        startWordTraining({mode, scope:session.scope, dictionaryId:session.dictionaryId, retryWords:ids, kind:"mistakes"});
+    } else {
+        el("dictionary-select").value = session.dictionaryId;
+        startTraining(mode, ids, session.scope);
+    }
 }
 
 
@@ -1111,6 +1092,11 @@ document.addEventListener(
             };
         });
 
+        el("mistakes-mode").disabled = false;
+        el("mistakes-mode").onclick = openMistakes;
+        for (const id of ["mistake-dictionary", "mistake-mode", "mistake-scope"]) el(id).onchange = updateMistakeSummary;
+        el("start-mistakes").onclick = startMistakesFromSettings;
+
         const hint = document.querySelector(
             "#training .hint"
         );
@@ -1120,7 +1106,7 @@ document.addEventListener(
             hint.textContent =
 
                 "Доступны перевод в обоих " +
-                "направлениях и аудирование.";
+                "направлениях, аудирование, карточки, работа над ошибками и грамматика.";
         }
 
         // Останавливаем звук при переходах

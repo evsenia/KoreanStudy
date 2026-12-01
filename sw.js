@@ -1,6 +1,6 @@
 
 const CACHE_PREFIX = "korean-study-";
-const CACHE_NAME = "korean-study-v0.5-beta";
+const CACHE_NAME = "korean-study-v0.5.4-test";
 
 const FILES = [
     "./",
@@ -10,7 +10,10 @@ const FILES = [
     "./storage.js",
     "./speech.js",
     "./training.js",
+    "./grammar.js",
     "./training.css",
+    "./flashcards.js", "./flashcards.css", "./dictionaries/defaults.js", "./audio/index.js",
+    "./config.js", "./auth.js", "./sync.js", "./migration.js", "./backup.js", "./sync.css",
     "./manifest.json",
     "./icons/icon-192.png",
     "./icons/icon-512.png"
