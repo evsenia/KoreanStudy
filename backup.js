@@ -628,7 +628,8 @@ async function exportFullTrainingSnapshot() {
             const dictionaries = tx.objectStore(STORE_NAME).getAll();
             const answers = tx.objectStore(ANSWERS_STORE).getAll();
             const baseline = stores.includes(META_STORE) ? tx.objectStore(META_STORE).get(SYNC_BASELINE_KEY) : null;
-            tx.oncomplete = () => resolve({dictionaries:dictionaries.result, training_answers:answers.result, syncBaseline:baseline?.result ?? null});
+            const lifecycle = stores.includes(META_STORE) ? tx.objectStore(META_STORE).get("syncLifecycleV2") : null;
+            tx.oncomplete = () => resolve({dictionaries:dictionaries.result, training_answers:answers.result, syncBaseline:baseline?.result ?? null,syncLifecycle: lifecycle?.result ?? null});
             tx.onabort = tx.onerror = () => reject(tx.error || new Error('Ошибка чтения'));
         });
         if (storageSwitching || getActiveDatabaseName() !== databaseName) throw new Error('Аккаунт изменился.');

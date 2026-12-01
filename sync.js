@@ -583,7 +583,7 @@ async function initSyncInterface() {
 
             </button>
 
-            <p class="auth-note">Beta: добавление словарей и слов разрешено. Пока не изменяйте и не удаляйте синхронизированные записи.</p>
+            <p class="auth-note">Удалённые словари и прежние версии слов сохраняются в корзине. Синхронизация объединяет историю ответов.</p>
 
             <p id="sync-message"
                class="auth-message"
@@ -614,7 +614,7 @@ async function initSyncInterface() {
 
     document.getElementById(
         "sync-now"
-    ).onclick = synchronizeBetaNow;
+    ).onclick = () => synchronizeLifecycleNow(false);
 
     updateLastSync();
 
@@ -626,6 +626,7 @@ async function initSyncInterface() {
         await updateCloudStatistics(
             userId
         );
+        scheduleLifecycleSync();
 
     } catch (error) {
 
@@ -862,10 +863,10 @@ async function auditTrainingProgress() {
     const rows = [];
     const words = new Map(cloud.words.filter(w => !w.deleted_at).map(w => [w.id,w]));
     const parents = new Set(cloud.dictionaries.filter(d => !d.deleted_at).map(d => d.id));
-    for (const d of dictionaries) for (const w of d.words) {
+    for (const d of dictionaries.filter(d=>!d.deletedAt)) for (const w of d.words.filter(w=>!w.deletedAt)) {
         const cw = words.get(w.id);
         const events = answers.filter(a => a.word_id === w.id);
-        if (!cw || !parents.has(cw.dictionary_id) || cw.dictionary_id !== d.id || cw.korean !== w.korean || cw.russian !== w.russian || events.some(a => a.korean !== w.korean || a.russian !== w.russian || a.dictionary_id !== d.id || Date.parse(a.answered_at) < Date.parse(cw.updated_at))) {
+        if (!cw || !parents.has(cw.dictionary_id) || cw.dictionary_id !== d.id || cw.korean !== w.korean || cw.russian !== w.russian || events.some(a => a.korean !== w.korean || a.russian !== w.russian || a.dictionary_id !== d.id)) {
             rows.push({word: w.korean, status: 'version_mismatch'}); continue;
         }
         const expected = answerProgress(cw, events);
@@ -946,10 +947,12 @@ async function synchronizeBetaNow() {
     try {
         setSyncMessage("Проверяем словари...");
         const userId = await requireSyncUser();
-        const before = await getDictionaries();
         const previousBaseline = await readSyncBaseline();
-        const history = await getTrainingAnswers();
         const cloud = await readCloudSnapshot(userId);
+        checkSyncAccount(userId);
+        if (!previousBaseline && !cloud.dictionaries.length && !cloud.words.length) await seedNewAccountDefaults();
+        const before = await getDictionaries();
+        const history = await getTrainingAnswers();
         checkSyncAccount(userId);
         const local = syncLocalRows(before, userId);
         const inserts = planBetaAdditions(local, cloud, previousBaseline, history);
@@ -1002,3 +1005,192 @@ async function synchronizeBetaNow() {
         if (app && !storageSwitching) app.inert = wasInert;
     }
 }
+
+
+// v0.5.2: жизненный цикл записей, явные отметки удаления и неизменяемые ID версий слов.
+const LIFECYCLE_KEY = "syncLifecycleV2";
+const LIFECYCLE_TABLES = ["dictionaries", "words"];
+function lifecycleState(row, table) {
+    if (!row) return null;
+    return table === "dictionaries"
+        ? {id:row.id,name:row.name,deleted:Boolean(row.deleted_at ?? row.deleted)}
+        : {id:row.id,dictionary_id:row.dictionary_id,korean:row.korean,russian:row.russian,deleted:Boolean(row.deleted_at ?? row.deleted)};
+}
+function lifecycleRows(dicts,userId) {
+    return {
+        dictionaries:dicts.map(d=>({user_id:userId,id:d.id,name:d.name,created_at:d.createdAt,deleted_at:d.deletedAt||null})),
+        words:dicts.flatMap(d=>d.words.map(w=>({user_id:userId,id:w.id,dictionary_id:d.id,korean:w.korean,russian:w.russian,deleted_at:w.deletedAt||null,initial_correct:w.correct||0,initial_incorrect:w.incorrect||0,initial_streak:w.streak||0})))
+    };
+}
+function lifecycleBaseline(rows) {
+    return Object.fromEntries(LIFECYCLE_TABLES.map(t=>[t,rows[t].map(r=>lifecycleState(r,t)).sort((a,b)=>a.id.localeCompare(b.id))]));
+}
+function lifecycleSnapshot() {
+    return openDatabase().then(db=>new Promise((resolve,reject)=>{
+        const tx=db.transaction([STORE_NAME,ANSWERS_STORE,META_STORE],"readonly");
+        const d=tx.objectStore(STORE_NAME).getAll(),a=tx.objectStore(ANSWERS_STORE).getAll();
+        const m=tx.objectStore(META_STORE), b=m.get(LIFECYCLE_KEY), v=m.get(SYNC_BASELINE_KEY);
+        tx.oncomplete=()=>resolve({dicts:d.result,answers:a.result,baseline:b.result,legacy:v.result});
+        tx.onabort=tx.onerror=()=>reject(tx.error||new Error("Ошибка чтения данных."));
+    }));
+}
+function lifecycleEventEqual(a,b){return a.word_id===b.word_id&&a.mode===b.mode&&a.is_correct===b.is_correct&&Date.parse(a.answered_at)===Date.parse(b.answered_at);}
+function lifecycleValidateEvent(a,w){
+    if(!a.id||!a.word_id||!["ko-ru","ru-ko","listening"].includes(a.mode)||typeof a.is_correct!=="boolean"||!Number.isFinite(Date.parse(a.answered_at)))throw new Error("Некорректная запись истории.");
+    if(w&&(a.dictionary_id!==w.dictionary_id||a.korean!==w.korean||a.russian!==w.russian))throw new Error("Обнаружена прежняя версия слова с тем же ID: "+w.korean+". История сохранена; требуется проверка.");
+}
+function lifecycleGroup(events){const result=new Map();for(const a of events){if(!result.has(a.word_id))result.set(a.word_id,[]);result.get(a.word_id).push(a);}return result;}
+function lifecycleSameProgress(w,p){return (w.initial_correct||0)===p.correct&&(w.initial_incorrect||0)===p.incorrect&&(w.initial_streak||0)===p.streak;}
+// Не считаем отсутствие записи удалением. Только явная отметка deletedAt.
+function planLifecycle(local, cloud, previous, history, chooseConflict){
+    const plan={dictionaries:[],words:[]}, targets={dictionaries:[],words:[]};
+    const groups=lifecycleGroup(history);
+    for(const t of LIFECYCLE_TABLES){
+        const lm=new Map(local[t].map(r=>[r.id,r])),rm=new Map(cloud[t].map(r=>[r.id,r])),bm=new Map((previous?.[t]||[]).map(r=>[r.id,r]));
+        if(lm.size!==local[t].length||rm.size!==cloud[t].length)throw new Error("Повторяющийся ID записи.");
+        for(const id of new Set([...lm.keys(),...rm.keys(),...bm.keys()])){
+            const l=lm.get(id),r=rm.get(id),b=bm.get(id),ls=lifecycleState(l,t),rs=lifecycleState(r,t);
+            if(b&&!r)throw new Error("Ранее синхронизированная запись отсутствует в облаке: "+(b.name||b.korean||id)+". Изменения не отправлены.");
+            if(t==="words"&&l&&r){
+                if(l.dictionary_id!==r.dictionary_id||l.korean!==r.korean||l.russian!==r.russian)throw new Error("Разные версии слова с одинаковым ID: "+l.korean+". Изменения не отправлены.");
+                const events=groups.get(id)||[];for(const a of events)lifecycleValidateEvent(a,r);
+                if(!lifecycleSameProgress(l,answerProgress(r,events)))throw new Error("Статистика требует проверки: "+l.korean+". Изменения не отправлены.");
+            }
+            if(!l){if(r)targets[t].push(rs);continue;}
+            if(!r){
+                let row={...l};
+                if(t==="words"){
+                    const events=groups.get(id)||[];for(const a of events)lifecycleValidateEvent(a,l);
+                    if(events.length&&!lifecycleSameProgress(l,answerProgress({},events)))throw new Error("Исходная статистика нового слова требует проверки: "+l.korean);
+                    if(events.length){row.initial_correct=0;row.initial_incorrect=0;row.initial_streak=0;}
+                    row.updated_at=events.length?new Date(Math.min(...events.map(a=>Date.parse(a.answered_at)))).toISOString():new Date().toISOString();
+                }
+                plan[t].push({type:"insert",row});targets[t].push(ls);continue;
+            }
+            // Состояние и название сливаются независимо: удаление не стирает правки названия.
+            const merged={...rs};
+            for(const field of t==="dictionaries"?["name","deleted"]:["deleted"]){
+                const lv=ls[field],rv=rs[field],bv=b?.[field]??(field==="deleted"&&b?false:undefined);
+                if(lv===rv)merged[field]=lv;
+                else if(b&&lv===bv)merged[field]=rv;
+                else if(b&&rv===bv)merged[field]=lv;
+                else merged[field]=chooseConflict({table:t,id,field,local:lv,remote:rv,label:l.name||l.korean});
+            }
+            const patch={};
+            if(t==="dictionaries"&&merged.name!==rs.name)patch.name=merged.name;
+            if(merged.deleted!==rs.deleted)patch.deleted_at=merged.deleted?(l.deleted_at||new Date().toISOString()):null;
+            if(Object.keys(patch).length)plan[t].push({type:"update",old:r,patch});
+            targets[t].push(merged);
+        }
+        targets[t].sort((a,b)=>a.id.localeCompare(b.id));
+    }
+    const parents=new Set(targets.dictionaries.map(d=>d.id));
+    if(targets.words.some(w=>!parents.has(w.dictionary_id)))throw new Error("Не найден родительский словарь. Изменения не отправлены.");
+    return {plan,targets};
+}
+function lifecycleChooseConflict(c,automatic){
+    if(automatic)throw new Error("Есть конфликт для «"+c.label+"». Откройте настройки и нажмите «Синхронизировать сейчас», чтобы выбрать вариант.");
+    const pretty=v=>typeof v==="boolean"?(v?"В корзине":"Активен"):v;
+    const choice=prompt("Конфликт синхронизации: «"+c.label+"»\n1 — На этом устройстве: "+pretty(c.local)+"\n2 — В облаке: "+pretty(c.remote)+"\nВведите 1 или 2. Отмена сохраняет оба варианта без обмена.");
+    if(choice==="1")return c.local;if(choice==="2")return c.remote;
+    throw new Error("Синхронизация отменена. Данные не перезаписаны.");
+}
+async function applyLifecycleChange(table,change,userId){
+    checkSyncAccount(userId);
+    if(change.type==="insert"){
+        const {error}=await supabaseClient.from(table).insert(change.row);if(error)throw error;return;
+    }
+    const old=change.old;
+    let q=supabaseClient.from(table).update(change.patch).eq("user_id",userId).eq("id",old.id).eq("updated_at",old.updated_at);
+    q=old.deleted_at?q.eq("deleted_at",old.deleted_at):q.is("deleted_at",null);
+    q=table==="dictionaries"?q.eq("name",old.name):q.eq("dictionary_id",old.dictionary_id).eq("korean",old.korean).eq("russian",old.russian);
+    const {data,error}=await q.select("id");if(error)throw error;
+    if(data.length!==1)throw new Error("Данные изменились на другом устройстве. Повторите обмен.");
+}
+function lifecycleBuild(cloud,before,merged){
+    const old=new Map(before.map(d=>[d.id,d])),groups=lifecycleGroup(merged),byParent=new Map();
+    for(const w of cloud.words){if(!byParent.has(w.dictionary_id))byParent.set(w.dictionary_id,[]);byParent.get(w.dictionary_id).push(w);}
+    return cloud.dictionaries.map(d=>{
+        const prev=old.get(d.id),rows=byParent.get(d.id)||[],byId=new Map(rows.map(w=>[w.id,w])),prevWords=new Map((prev?.words||[]).map(w=>[w.id,w]));
+        const ordered=[...(prev?.words||[]).map(w=>w.id).filter(id=>byId.has(id))],seen=new Set(ordered);
+        for(const w of rows)if(!seen.has(w.id))ordered.push(w.id);
+        return {...prev,id:d.id,name:d.name,createdAt:d.created_at,updatedAt:d.updated_at,deletedAt:d.deleted_at||null,words:ordered.map(id=>{
+            const w=byId.get(id);return {...prevWords.get(id),id,korean:w.korean,russian:w.russian,deletedAt:w.deleted_at||null,...answerProgress(w,groups.get(id)||[])};
+        })};
+    });
+}
+async function commitLifecycle(userId,before,after,answers,cloud,confirmedIds){
+    const db=await openDatabase();checkSyncAccount(userId);
+    const canonical=rows=>JSON.stringify([...rows].sort((a,b)=>a.id.localeCompare(b.id)));
+    return new Promise((resolve,reject)=>{
+        const tx=db.transaction([STORE_NAME,ANSWERS_STORE,META_STORE],"readwrite");
+        const ds=tx.objectStore(STORE_NAME),as=tx.objectStore(ANSWERS_STORE),ms=tx.objectStore(META_STORE);
+        const d=ds.getAll(),a=as.getAll(),b=ms.get(LIFECYCLE_KEY),v=ms.get(SYNC_BASELINE_KEY);let ready=0,reason;
+        function apply(){if(++ready!==4)return;try{
+            checkSyncAccount(userId);
+            if(canonical(d.result)!==canonical(before.dicts)||canonical(a.result)!==canonical(before.answers)||!syncEqual(b.result,before.baseline)||!syncEqual(v.result,before.legacy))throw new Error("Локальные данные изменились. Повторите обмен; ответы не потеряны.");
+            const ids=new Set(after.map(d=>d.id));if(before.dicts.some(d=>!ids.has(d.id)))throw new Error("Защита: словарь исчез из снимка.");
+            for(const d of after)ds.put(d);
+            const oldIds=new Set(before.answers.map(a=>a.id));for(const a of answers)if(!oldIds.has(a.id))as.add(a);
+            ms.put(lifecycleBaseline(cloud),LIFECYCLE_KEY);ms.put(syncBaselineFrom(cloud),SYNC_BASELINE_KEY);
+            ms.put(confirmedIds,"confirmedAnswerIdsV1");
+        }catch(e){reason=e;tx.abort();}}
+        d.onsuccess=a.onsuccess=b.onsuccess=v.onsuccess=apply;
+        tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(reason||tx.error||new Error("Обмен не записан."));
+    });
+}
+async function synchronizeLifecycleNow(automatic=false){
+    if(syncBusy||backupBusy||saving||trainingBusy||editorDirty||currentPage==="dictionary-editor"||currentPage==="flashcards"||(trainingSession&&!trainingSession.finished))return false;
+    if(!navigator.onLine){setSyncMessage("Нет интернета. Изменения и ответы остаются на устройстве.");return false;}
+    const app=document.querySelector(".app"),button=document.getElementById("sync-now"),wasInert=app?.inert;
+    syncBusy=true;if(app)app.inert=true;if(button)button.disabled=true;
+    try{
+        setSyncMessage("Сравниваем словари и историю...");
+        const userId=await requireSyncUser();let before=await lifecycleSnapshot();const cloud=await readCloudSnapshot(userId);
+        checkSyncAccount(userId);
+        if(!before.baseline&&!before.legacy&&!cloud.dictionaries.length&&!cloud.words.length){await seedNewAccountDefaults();before=await lifecycleSnapshot();}
+        const local=lifecycleRows(before.dicts,userId);
+        const old=before.baseline||before.legacy;
+        const {plan,targets}=planLifecycle(local,cloud,old,before.answers,c=>lifecycleChooseConflict(c,automatic));
+        // Validate history before any cloud writes. Orphan history remains locally, without blocking other rows.
+        const expectedWords=new Map([...cloud.words,...plan.words.filter(c=>c.type==="insert").map(c=>c.row)].map(w=>[w.id,w]));
+        const remoteBefore=await fetchCloudRows("training_answers",userId),remoteMap=new Map(remoteBefore.map(a=>[a.id,a]));
+        for(const a of remoteBefore){lifecycleValidateEvent(a);if(!expectedWords.has(a.word_id))throw new Error("В облаке отсутствует слово из истории.");}
+        for(const a of before.answers){lifecycleValidateEvent(a,expectedWords.get(a.word_id));if(remoteMap.has(a.id)&&!lifecycleEventEqual(a,remoteMap.get(a.id)))throw new Error("Конфликт записи ответа. История сохранена.");}
+        // Parent records are never physically removed; children and old versions keep their foreign keys.
+        for(const t of LIFECYCLE_TABLES)for(const c of plan[t])await applyLifecycleChange(t,c,userId);
+        const verified=await readCloudSnapshot(userId);
+        if(!syncEqual(lifecycleBaseline(verified),targets))throw new Error("Облако изменилось во время обмена. Повторите синхронизацию.");
+        const words=new Map(verified.words.map(w=>[w.id,w]));
+        const pending=[];let deferred=0;
+        for(const a of before.answers){if(remoteMap.has(a.id))continue;if(!words.has(a.word_id)){deferred++;continue;}lifecycleValidateEvent(a,words.get(a.word_id));pending.push({user_id:userId,id:a.id,word_id:a.word_id,mode:a.mode,is_correct:a.is_correct,answered_at:a.answered_at});}
+        setSyncMessage("Объединяем историю ответов...");
+        for(let i=0;i<pending.length;i+=100){checkSyncAccount(userId);const {error}=await supabaseClient.from("training_answers").upsert(pending.slice(i,i+100),{onConflict:"user_id,id",ignoreDuplicates:true});if(error)throw error;}
+        const remote=await fetchCloudRows("training_answers",userId),remoteAfter=new Map(remote.map(a=>[a.id,a]));
+        const finalCloud=await readCloudSnapshot(userId);if(!syncEqual(verified,finalCloud))throw new Error("Облако изменилось во время обмена. Повторите синхронизацию.");
+        for(const a of pending)if(!remoteAfter.has(a.id)||!lifecycleEventEqual(a,remoteAfter.get(a.id)))throw new Error("Не подтверждён ответ. Повторите обмен.");
+        for(const a of remoteBefore)if(!remoteAfter.has(a.id)||!lifecycleEventEqual(a,remoteAfter.get(a.id)))throw new Error("Облачная история изменилась. Повторите обмен.");
+        const merged=new Map(before.answers.map(a=>[a.id,a]));let received=0;
+        for(const a of remote){lifecycleValidateEvent(a);const w=words.get(a.word_id);if(!w)throw new Error("Не найдено слово из истории.");if(merged.has(a.id)){if(!lifecycleEventEqual(a,merged.get(a.id)))throw new Error("Конфликт ID ответа.");continue;}
+            merged.set(a.id,{id:a.id,word_id:a.word_id,dictionary_id:w.dictionary_id,korean:w.korean,russian:w.russian,mode:a.mode,is_correct:a.is_correct,answered_at:new Date(a.answered_at).toISOString()});received++;
+        }
+        const history=[...merged.values()];
+        await commitLifecycle(userId,before,lifecycleBuild(verified,before.dicts,history),history,verified,[...remoteAfter.keys()]);
+        await refreshDictionaries();await updateCloudStatistics(userId);
+        localStorage.setItem("lastSync_"+userId,new Date().toISOString());updateLastSync();
+        setSyncMessage("Синхронизация завершена. Изменений: "+(plan.words.length+plan.dictionaries.length)+". Отправлено ответов: "+pending.length+". Получено: "+received+". История: "+history.length+"."+(deferred?" Не отправлено старых ответов без слова: "+deferred+" (сохранены локально).":""),!!deferred);
+        return true;
+    }catch(e){console.error("Ошибка синхронизации:",e);setSyncMessage("Ошибка: "+e.message+". Локальные данные сохранены. Повторите обмен после устранения причины.",true);return false;}
+    finally{syncBusy=false;if(button)button.disabled=false;if(app&&!storageSwitching)app.inert=wasInert;}
+}
+// Не вмешиваемся в тренировку или редактирование; при повторном подключении пробуем позже.
+let lifecycleAutoTimer;
+function scheduleLifecycleSync(){
+    clearTimeout(lifecycleAutoTimer);
+    lifecycleAutoTimer=setTimeout(async()=>{
+        await storageReady;if(!storageUserId||storageSwitching||!navigator.onLine)return;
+        if(syncBusy||backupBusy||saving||trainingBusy||editorDirty||currentPage==="dictionary-editor"||currentPage==="flashcards"||(trainingSession&&!trainingSession.finished)){scheduleLifecycleSync();return;}
+        if(document.getElementById("sync-now"))await synchronizeLifecycleNow(true);
+    },800);
+}
+window.addEventListener("online",scheduleLifecycleSync);

@@ -25,7 +25,7 @@ async function initMigrationInterface() {
         }
 
         const guestDictionaries =
-            await getGuestDictionaries();
+            (await getGuestDictionaries()).filter(isGuestTransferCandidate);
 
         if (guestDictionaries.length === 0) {
             return;

@@ -1,6 +1,6 @@
 
 const CACHE_PREFIX = "korean-study-";
-const CACHE_NAME = "korean-study-v0.5.4-test";
+const CACHE_NAME = "korean-study-v0.5.5-test";
 
 const FILES = [
     "./",
@@ -17,7 +17,7 @@ const FILES = [
     "./manifest.json",
     "./icons/icon-192.png",
     "./icons/icon-512.png"
-];
+].map(path => /\.(js|css)$/.test(path) ? path + "?v=0.5.5-test" : path);
 // Сохранение файлов приложения
 
 self.addEventListener("install", event => {
@@ -25,7 +25,7 @@ self.addEventListener("install", event => {
     event.waitUntil(
 
         caches.open(CACHE_NAME)
-            .then(cache => cache.addAll(FILES))
+            .then(cache => cache.addAll(FILES.map(path => new Request(new URL(path, self.registration.scope), { cache: "reload" }))))
             .then(() => self.skipWaiting())
 
     );
@@ -72,10 +72,11 @@ self.addEventListener("fetch", event => {
 
     event.respondWith(
 
-        fetch(request)
+        fetch(request, { cache: "no-cache" })
 
             .then(async response => {
 
+                if (!response.ok && response.status >= 500) throw new Error("Server unavailable");
                 if (response.ok) {
 
                     const cache =

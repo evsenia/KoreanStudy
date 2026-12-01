@@ -4,7 +4,7 @@
 // ========================================
 
 const DB_NAME = "KoreanStudyDB";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORE_NAME = "dictionaries";
 const META_STORE = "metadata";
@@ -152,45 +152,43 @@ function createDictionary(name, pairs = []) {
 // ВСТРОЕННЫЕ СЛОВАРИ
 // ========================================
 
-function addDefaultDictionaries(store) {
-
-    store.put(createDictionary(
-
-        "Корейские числительные",
-
-        [
-            ["하나", "Один"],
-            ["둘", "Два"],
-            ["셋", "Три"],
-            ["넷", "Четыре"],
-            ["다섯", "Пять"],
-            ["여섯", "Шесть"],
-            ["일곱", "Семь"],
-            ["여덟", "Восемь"],
-            ["아홉", "Девять"],
-            ["열", "Десять"]
-        ]
-    ));
-
-    store.put(createDictionary(
-
-        "Китайско-корейские числительные",
-
-        [
-            ["일", "Один"],
-            ["이", "Два"],
-            ["삼", "Три"],
-            ["사", "Четыре"],
-            ["오", "Пять"],
-            ["육", "Шесть"],
-            ["칠", "Семь"],
-            ["팔", "Восемь"],
-            ["구", "Девять"],
-            ["십", "Десять"]
-        ]
-    ));
+function defaultDictionary(index) {
+    const item = DEFAULT_DICTIONARIES[index];
+    const stamp = new Date().toISOString();
+    return {id: `builtin-v1-${index}`, name:item.name, createdAt:stamp, updatedAt:stamp,
+        words:item.pairs.map(([korean,russian],j)=>({id:`builtin-v1-${index}-${j}`,korean,russian,correct:0,incorrect:0,streak:0}))};
 }
-
+function dictionarySignature(d) {
+    return JSON.stringify(d.words.map(w=>JSON.stringify([w.korean,w.russian])).sort());
+}
+function addDefaultDictionaries(store) {
+    DEFAULT_DICTIONARIES.forEach((_,i)=>store.add(defaultDictionary(i)));
+}
+// Seed only a genuinely new cloud account, never an existing cloud library.
+async function seedNewAccountDefaults() {
+    const db = await openDatabase();
+    const name = getActiveDatabaseName();
+    return new Promise((resolve,reject)=>{
+        const tx=db.transaction([STORE_NAME,META_STORE],"readwrite");
+        const ds=tx.objectStore(STORE_NAME), ms=tx.objectStore(META_STORE);
+        const marker=ms.get("defaultsSeededV1"), rows=ds.getAll();
+        let ready=0;
+        function apply(){
+            if(++ready!==2)return;
+            if(storageSwitching||name!==getActiveDatabaseName()){tx.abort();return;}
+            if(marker.result)return;
+            const existing=new Set(rows.result.map(dictionarySignature));
+            const ids=new Set(rows.result.map(d=>d.id));
+            DEFAULT_DICTIONARIES.forEach((_,i)=>{
+                const d=defaultDictionary(i),sig=dictionarySignature(d);
+                if(!ids.has(d.id)&&!existing.has(sig)){ds.add(d);existing.add(sig);}
+            });
+            ms.put(true,"defaultsSeededV1");
+        }
+        marker.onsuccess=rows.onsuccess=apply;
+        tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(tx.error||new Error("Стартовый набор не записан"));
+    });
+}
 
 // ========================================
 // ОТКРЫТИЕ КОНКРЕТНОЙ БАЗЫ
@@ -389,73 +387,70 @@ async function databaseOperation(
 // ПОЛУЧЕНИЕ ВСЕХ СЛОВАРЕЙ
 // ========================================
 
+function activeDictionary(d) {
+    if (!d || d.deletedAt) return undefined;
+    return {...d, words:d.words.filter(w=>!w.deletedAt)};
+}
+async function getAllStoredDictionaries() {
+    return databaseOperation("readonly", store=>store.getAll());
+}
 async function getDictionaries() {
-
-    const dictionaries =
-        await databaseOperation(
-
-            "readonly",
-
-            store => store.getAll()
-        );
-
-    return dictionaries.sort(
-
-        (a, b) => a.name.localeCompare(
-            b.name,
-            "ru"
-        )
-    );
+    return (await getAllStoredDictionaries()).map(activeDictionary).filter(Boolean)
+        .sort((a,b)=>a.name.localeCompare(b.name,"ru"));
 }
-
-
-// ========================================
-// ПОЛУЧЕНИЕ ОДНОГО СЛОВАРЯ
-// ========================================
-
 async function getDictionary(id) {
-
-    return databaseOperation(
-
-        "readonly",
-
-        store => store.get(id)
-    );
+    return activeDictionary(await databaseOperation("readonly",store=>store.get(id)));
 }
-
-
-// ========================================
-// СОХРАНЕНИЕ СЛОВАРЯ
-// ========================================
-
-async function saveDictionary(dictionary) {
-
-    dictionary.updatedAt =
-        new Date().toISOString();
-
-    return databaseOperation(
-
-        "readwrite",
-
-        store => store.put(dictionary)
-    );
+// All changes are atomic; old word versions and their answers stay in storage.
+function dictionaryEditSignature(d) {
+    return d ? JSON.stringify([d.name,d.words.filter(w=>!w.deletedAt).map(w=>[w.id,w.korean,w.russian])]) : null;
 }
-
-
-// ========================================
-// УДАЛЕНИЕ СЛОВАРЯ
-// ========================================
-
+async function mutateStoredDictionary(id, mutate) {
+    const db=await openDatabase(), name=db.name;
+    return new Promise((resolve,reject)=>{
+        const tx=db.transaction(STORE_NAME,"readwrite"), store=tx.objectStore(STORE_NAME);
+        const req=store.get(id); let result, reason;
+        req.onsuccess=()=>{try{
+            if(storageSwitching||name!==getActiveDatabaseName())throw new Error("Аккаунт изменился.");
+            result=mutate(req.result);
+            if(result)store.put(result);
+        }catch(e){reason=e;tx.abort();}};
+        tx.oncomplete=()=>resolve(result);
+        tx.onabort=tx.onerror=()=>reject(reason||tx.error||new Error("Изменение не сохранено."));
+    });
+}
+async function saveDictionary(dictionary, original) {
+    return mutateStoredDictionary(dictionary.id, old=>{
+        if(old?.deletedAt)throw new Error("Словарь в корзине. Восстановите его сначала.");
+        if(dictionaryEditSignature(old)!==dictionaryEditSignature(original))throw new Error("Словарь изменился в другой вкладке. Откройте редактор заново.");
+        const now=new Date().toISOString();
+        const oldWords=new Map((old?.words||[]).map(w=>[w.id,w]));
+        const words=[], kept=new Set();
+        for(const w of dictionary.words){
+            const previous=oldWords.get(w.id);
+            if(previous&&!previous.deletedAt&&previous.korean===w.korean&&previous.russian===w.russian){words.push(previous);kept.add(w.id);}
+            else if(previous){words.push(createWord(w.korean,w.russian));}
+            else {words.push({...w,correct:0,incorrect:0,streak:0});}
+        }
+        for(const w of oldWords.values())if(!kept.has(w.id))words.push(w.deletedAt?w:{...w,deletedAt:now});
+        return {...dictionary,deletedAt:null,updatedAt:now,words};
+    });
+}
 async function deleteDictionary(id) {
-
-    return databaseOperation(
-
-        "readwrite",
-
-        store => store.delete(id)
-    );
+    return mutateStoredDictionary(id,d=>{if(!d)throw new Error("Словарь не найден.");return {...d,deletedAt:d.deletedAt||new Date().toISOString()};});
 }
-
+async function restoreDeletedDictionary(id) {
+    return mutateStoredDictionary(id,d=>{if(!d||!d.deletedAt)throw new Error("Словарь не найден в корзине.");return {...d,deletedAt:null};});
+}
+async function restoreDeletedWord(dictionaryId,wordId) {
+    return mutateStoredDictionary(dictionaryId,d=>{
+        if(!d||d.deletedAt)throw new Error("Сначала восстановите словарь.");
+        const w=d.words.find(x=>x.id===wordId&&x.deletedAt);
+        if(!w)throw new Error("Слово не найдено в корзине.");
+        if(d.words.some(x=>!x.deletedAt&&x.korean===w.korean&&x.russian.toLowerCase()===w.russian.toLowerCase()))throw new Error("Такая пара уже есть в словаре.");
+        return {...d,words:d.words.map(x=>x.id===wordId?{...x,deletedAt:null}:x)};
+    });
+}
 
 // ========================================
 // ПОЛУЧЕНИЕ ГОСТЕВЫХ СЛОВАРЕЙ
@@ -463,14 +458,14 @@ async function deleteDictionary(id) {
 
 async function getGuestDictionaries() {
 
-    return databaseOperation(
+    return (await databaseOperation(
 
         "readonly",
 
         store => store.getAll(),
 
         DB_NAME
-    );
+    )).map(activeDictionary).filter(Boolean);
 }
 
 
@@ -522,7 +517,7 @@ async function importGuestDictionaries() {
         getActiveDatabaseName();
 
     const guestDictionaries =
-        await getGuestDictionaries();
+        (await getGuestDictionaries()).filter(isGuestTransferCandidate);
 
     const db =
         await openNamedDatabase(targetName);
@@ -721,7 +716,7 @@ async function recordTrainingAnswer(dictionaryId, word, mode, isCorrect) {
                 return fail("Активная база изменилась.");
             }
             const dictionary = request.result;
-            const savedWord = dictionary?.words.find(w => w.id === word.id);
+            const savedWord = !dictionary?.deletedAt && dictionary?.words.find(w => w.id === word.id && !w.deletedAt);
             if (!savedWord) return fail("Слово или словарь больше не существует.");
             if (savedWord.korean !== word.korean || savedWord.russian !== word.russian) {
                 return fail("Слово изменилось. Начните тренировку заново.");
@@ -752,4 +747,9 @@ async function recordTrainingAnswer(dictionaryId, word, mode, isCorrect) {
         tx.onabort = () => reject(reason || tx.error || new Error("Сохранение ответа прервано."));
         tx.onerror = () => reject(tx.error || new Error("Ошибка сохранения ответа."));
     });
+}
+
+function isGuestTransferCandidate(d) {
+    const pristine=d.words.every(w=>!(w.correct||w.incorrect||w.streak));
+    return !pristine || !DEFAULT_DICTIONARIES.some((_,i)=>dictionarySignature(defaultDictionary(i))===dictionarySignature(d));
 }

@@ -11,7 +11,9 @@ let activeUtterance = null;
 let speechSettings = {
     voiceURI: "",
     rate: 0.9,
-    autoSpeak: true
+    autoSpeak: true,
+    enabled: true,
+    source: "system"
 };
 
 
@@ -148,6 +150,8 @@ function speechMessage(message) {
 // ========================================
 
 function stopSpeech() {
+    audioGeneration++;
+    if (activeAudio) {activeAudio.pause(); activeAudio = null;}
 
     if (speechSupported()) {
 
@@ -162,7 +166,7 @@ function stopSpeech() {
 // ПРОИЗНОШЕНИЕ КОРЕЙСКОГО СЛОВА
 // ========================================
 
-function speakKorean(text) {
+function speakSystemKorean(text) {
 
     if (!speechSupported()) {
 
@@ -344,6 +348,10 @@ function initSpeechSettings() {
 
     extraSettings.innerHTML = `
 
+        <label class="speech-checkbox"><input type="checkbox" id="speech-enabled"> Звук включён</label>
+        <label for="speech-source">Источник озвучки</label>
+        <select id="speech-source"><option value="system">Системный голос</option><option value="female">Встроенный женский</option><option value="male">Встроенный мужской</option><option value="random">Встроенные голоса случайно</option></select>
+        <p class="hint" id="audio-library-status"></p>
         <div class="speech-speed-info">
 
             Скорость:
@@ -374,6 +382,26 @@ function initSpeechSettings() {
     `;
 
     card.appendChild(extraSettings);
+    const enabled = document.getElementById("speech-enabled");
+    enabled.checked = speechSettings.enabled;
+    enabled.onchange = () => setSpeechEnabled(enabled.checked);
+    const source = document.getElementById("speech-source");
+    source.value = speechSettings.source;
+    const audioStatus = document.getElementById("audio-library-status");
+    const updateAudioStatus = () => {
+        const n = Object.keys(KOREAN_AUDIO).length;
+        audioStatus.textContent = n
+            ? "Слов в библиотеке MP3: " + n + ". При отсутствии записи используется системный голос."
+            : "Библиотека MP3 пуста. Доступен только системный голос.";
+        for (const option of source.options) option.disabled = option.value !== "system" && !n;
+    };
+    if (!Object.keys(KOREAN_AUDIO).length) {
+        speechSettings.source = "system";
+        source.value = "system";
+        saveSpeechSettings();
+    }
+    source.onchange = () => {speechSettings.source=source.value;stopSpeech();saveSpeechSettings();updateAudioStatus();};
+    updateAudioStatus();
 
     const autoSpeech =
         document.getElementById("auto-speech");
@@ -434,9 +462,11 @@ function initSpeechSettings() {
 
         loadKoreanVoices();
 
-        speakKorean(
-            "안녕하세요. 하나, 둘, 셋. 예순, 일흔, 여든, 아흔."
-        );
+        const voice = speechSettings.source;
+        const sample = Object.keys(KOREAN_AUDIO).find(key => voice === "random"
+            ? KOREAN_AUDIO[key].female || KOREAN_AUDIO[key].male
+            : KOREAN_AUDIO[key][voice]);
+        speakKorean(voice !== "system" && sample ? sample : "안녕하세요. 하나, 둘, 셋.");
     };
 
     loadKoreanVoices();
@@ -456,3 +486,43 @@ document.addEventListener(
     "DOMContentLoaded",
     initSpeechSettings
 );
+
+let activeAudio = null;
+let audioGeneration = 0;
+const KOREAN_AUDIO = typeof KOREAN_AUDIO_INDEX === "undefined" ? {} : KOREAN_AUDIO_INDEX;
+function setSpeechEnabled(value){
+    speechSettings.enabled=Boolean(value);
+    if(!value)stopSpeech();
+    saveSpeechSettings();
+    const e=document.getElementById("speech-enabled");if(e)e.checked=speechSettings.enabled;
+}
+function speakKorean(text){
+    if(!speechSettings.enabled)return false;
+    if(typeof text!=="string"||!text.trim())return false;
+    const entry=KOREAN_AUDIO[text.trim().normalize("NFC")];
+    const source=speechSettings.source;
+    const available = ["female", "male"].filter(v => entry?.[v]);
+    const voice=source==="random" ? available[Math.floor(Math.random()*available.length)] : source;
+    const file=entry && Object.hasOwn(entry,voice) ? entry[voice] : null;
+    if(source==="system"||!file)return speakSystemKorean(text);
+    stopSpeech();const token=audioGeneration;
+    const audio=new Audio(file);activeAudio=audio;
+    audio.playbackRate=Math.min(1.5,Math.max(0.5,Number(speechSettings.rate)||0.9));
+    let failed=false;
+    const fallback=()=>{if(failed||token!==audioGeneration||!speechSettings.enabled)return;failed=true;speakSystemKorean(text);};
+    audio.onerror=fallback;audio.onended=()=>{if(activeAudio===audio)activeAudio=null;};
+    audio.play().catch(fallback);return true;
+}
+function mountStudySound(parent, required=false){
+    const controls=document.createElement("div");controls.className="study-sound";
+    const button=document.createElement("button");button.type="button";
+    const refresh=()=>{button.textContent=speechSettings.enabled?"🔊 Звук":"🔇 Без звука";button.setAttribute("aria-pressed",String(speechSettings.enabled));};
+    refresh();button.disabled=required;button.title=required?"Для аудирования нужен звук":"Включить или отключить звук";
+    button.onclick=()=>{setSpeechEnabled(!speechSettings.enabled);refresh();};
+    const select=document.createElement("select");select.setAttribute("aria-label","Скорость озвучки");
+    for(let i=5;i<=15;i++){const opt=document.createElement("option");opt.value=(i/10).toFixed(1);opt.textContent=opt.value+"×";select.append(opt);}
+    select.value=Number(speechSettings.rate).toFixed(1);
+    select.onchange=()=>{speechSettings.rate=Number(select.value);if(activeAudio)activeAudio.playbackRate=speechSettings.rate;saveSpeechSettings();const input=document.getElementById("speech-speed");if(input)input.value=select.value;const label=document.getElementById("speech-speed-value");if(label)label.textContent=select.value+"×";};
+    controls.append(button,select);parent.after(controls);
+}
+

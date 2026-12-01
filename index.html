@@ -23,10 +23,10 @@
     <meta name="apple-mobile-web-app-title" content="Korean Study">
 
     <title>Korean Study</title>
-    <link rel="stylesheet" href="sync.css">
-    <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="training.css">
-    <link rel="stylesheet" href="flashcards.css">
+    <link rel="stylesheet" href="sync.css?v=0.5.5-test">
+    <link rel="stylesheet" href="style.css?v=0.5.5-test">
+    <link rel="stylesheet" href="training.css?v=0.5.5-test">
+    <link rel="stylesheet" href="flashcards.css?v=0.5.5-test">
 
 </head>
 
@@ -506,7 +506,7 @@
 
                 <h2>О приложении</h2>
 
-                <p>Korean Study v0.5.4 (тест)</p>
+                <p>Korean Study v0.5.5 (тест)</p>
 
                 <p>
                     Персональный тренажёр корейского языка.
@@ -555,19 +555,19 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
-<script src="config.js"></script>
-<script src="dictionaries/defaults.js"></script>
-<script src="storage.js"></script>
-<script src="app.js"></script>
-<script src="audio/index.js"></script>
-<script src="speech.js"></script>
-<script src="training.js"></script>
-<script src="grammar.js"></script>
-<script src="flashcards.js"></script>
-<script src="auth.js"></script>
-<script src="sync.js"></script>
-<script src="migration.js"></script>
-<script src="backup.js"></script>
+<script src="config.js?v=0.5.5-test"></script>
+<script src="dictionaries/defaults.js?v=0.5.5-test"></script>
+<script src="storage.js?v=0.5.5-test"></script>
+<script src="app.js?v=0.5.5-test"></script>
+<script src="audio/index.js?v=0.5.5-test"></script>
+<script src="speech.js?v=0.5.5-test"></script>
+<script src="training.js?v=0.5.5-test"></script>
+<script src="grammar.js?v=0.5.5-test"></script>
+<script src="flashcards.js?v=0.5.5-test"></script>
+<script src="auth.js?v=0.5.5-test"></script>
+<script src="sync.js?v=0.5.5-test"></script>
+<script src="migration.js?v=0.5.5-test"></script>
+<script src="backup.js?v=0.5.5-test"></script>
 
 
 <script>
@@ -576,7 +576,7 @@
         window.addEventListener("load", function () {
 
             navigator.serviceWorker
-                .register("./sw.js")
+                .register("./sw.js", { updateViaCache: "none" })
                 .then(function () {
                     console.log("Service Worker подключён");
                 })
