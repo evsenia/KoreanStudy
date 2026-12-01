@@ -108,13 +108,14 @@ function showPage(pageName, force = false) {
 
     const previousPage = currentPage;
     currentPage = pageName;
+    if (previousPage === "free-listening" && pageName !== previousPage && typeof stopFreeListening === "function") stopFreeListening();
 
     const navPage = pageName === "dictionary-editor"
         ? "dictionaries"
-        : ["quiz", "flashcards", "mistakes", "grammar"].includes(pageName) ? "training" : pageName;
+        : ["quiz", "flashcards", "mistakes", "grammar", "free-listening"].includes(pageName) ? "training" : pageName;
     if (pageName === "statistics") renderAnswerHistory().catch(console.error);
     if (pageName === "mistakes" && typeof renderMistakeSettings === "function") renderMistakeSettings();
-    if (["quiz", "flashcards"].includes(previousPage) && previousPage !== pageName && typeof scheduleLifecycleSync === "function") scheduleLifecycleSync();
+    if (["quiz", "flashcards", "free-listening"].includes(previousPage) && previousPage !== pageName && typeof scheduleLifecycleSync === "function") scheduleLifecycleSync();
 
     document.querySelectorAll(".nav-button")
         .forEach(button => {
@@ -1435,7 +1436,7 @@ document.addEventListener(
             showPage("home");
 
             console.log(
-                "Korean Study v0.5.5 успешно запущен"
+                "Korean Study v0.5.6 успешно запущен"
             );
 
         } catch (error) {

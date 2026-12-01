@@ -1140,7 +1140,7 @@ async function commitLifecycle(userId,before,after,answers,cloud,confirmedIds){
     });
 }
 async function synchronizeLifecycleNow(automatic=false){
-    if(syncBusy||backupBusy||saving||trainingBusy||editorDirty||currentPage==="dictionary-editor"||currentPage==="flashcards"||(trainingSession&&!trainingSession.finished))return false;
+    if(syncBusy||backupBusy||saving||trainingBusy||editorDirty||currentPage==="dictionary-editor"||(currentPage==="flashcards"||currentPage==="free-listening")||(trainingSession&&!trainingSession.finished))return false;
     if(!navigator.onLine){setSyncMessage("Нет интернета. Изменения и ответы остаются на устройстве.");return false;}
     const app=document.querySelector(".app"),button=document.getElementById("sync-now"),wasInert=app?.inert;
     syncBusy=true;if(app)app.inert=true;if(button)button.disabled=true;
@@ -1189,7 +1189,7 @@ function scheduleLifecycleSync(){
     clearTimeout(lifecycleAutoTimer);
     lifecycleAutoTimer=setTimeout(async()=>{
         await storageReady;if(!storageUserId||storageSwitching||!navigator.onLine)return;
-        if(syncBusy||backupBusy||saving||trainingBusy||editorDirty||currentPage==="dictionary-editor"||currentPage==="flashcards"||(trainingSession&&!trainingSession.finished)){scheduleLifecycleSync();return;}
+        if(syncBusy||backupBusy||saving||trainingBusy||editorDirty||currentPage==="dictionary-editor"||(currentPage==="flashcards"||currentPage==="free-listening")||(trainingSession&&!trainingSession.finished)){scheduleLifecycleSync();return;}
         if(document.getElementById("sync-now"))await synchronizeLifecycleNow(true);
     },800);
 }
